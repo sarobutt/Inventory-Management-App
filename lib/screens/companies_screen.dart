@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../auth.dart';
 import '../brand.dart';
 import '../data.dart';
-import '../export.dart';
 import '../report.dart';
 import '../requests.dart';
 import '../widgets.dart';
@@ -38,17 +37,9 @@ class _CompaniesScreenState extends State<CompaniesScreen> {
   }
 
   Future<void> _exportAll(List<Product> products, List<Company> companies, List<Store> stores,
-      {required bool isAdmin}) async {
-    final d = DateTime.now();
-    final stamp = '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-    await showExportSheet(
-      context,
-      title: 'All products',
-      fileBaseName: 'products_$stamp',
-      pdf: () => buildPdf(productsTable(products, companies, stores, showPrices: isAdmin)),
-      xlsx: () async => allProductsXlsx(products, companies, stores, showPrices: isAdmin),
-    );
-  }
+      {required bool isAdmin}) =>
+      exportProducts(context,
+          scope: 'All products', products: products, companies: companies, stores: stores, isAdmin: isAdmin);
 
   Future<void> _refresh() => pullRefresh(context, Db.refresh, () {
         if (!mounted) return;

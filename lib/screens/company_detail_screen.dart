@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../auth.dart';
 import '../data.dart';
+import '../report.dart';
 import '../widgets.dart';
 import 'company_form_screen.dart';
 import 'store_detail_screen.dart';
@@ -95,6 +96,20 @@ class _CompanyDetailScreenState extends State<CompanyDetailScreen> {
                 appBar: AppBar(
                   title: Text(company.name),
                   actions: [
+                    IconButton(
+                      tooltip: 'Export products (Excel, PDF, PNG)',
+                      icon: const Icon(Icons.ios_share),
+                      onPressed: products.isEmpty
+                          ? null
+                          : () => exportProducts(
+                                context,
+                                scope: company.name,
+                                products: products,
+                                companies: [company],
+                                stores: stores ?? const <Store>[],
+                                isAdmin: isAdmin,
+                              ),
+                    ),
                     IconButton(
                       tooltip: 'View & print tables',
                       icon: const Icon(Icons.table_chart_outlined),

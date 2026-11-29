@@ -305,3 +305,24 @@ Future<void> exportTable(BuildContext context, TableData t, {String filterText =
       pdf: () => buildPdf(t, filterText: filterText),
       xlsx: () async => tableToXlsx(t),
     );
+
+/// Print, share, or save a list of products as PDF, PNG or Excel (all product details in Excel).
+/// [scope] names what is exported, e.g. "All products", a company, or "Company · Store".
+Future<void> exportProducts(
+  BuildContext context, {
+  required String scope,
+  required List<Product> products,
+  required List<Company> companies,
+  required List<Store> stores,
+  required bool isAdmin,
+}) {
+  final d = DateTime.now();
+  final stamp = '${d.year}-${_two(d.month)}-${_two(d.day)}';
+  return showExportSheet(
+    context,
+    title: '$scope – products',
+    fileBaseName: '${scope}_products_$stamp',
+    pdf: () => buildPdf(productsTable(products, companies, stores, showPrices: isAdmin), filterText: scope),
+    xlsx: () async => allProductsXlsx(products, companies, stores, showPrices: isAdmin),
+  );
+}

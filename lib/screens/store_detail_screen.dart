@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../auth.dart';
 import '../data.dart';
+import '../report.dart';
 import '../requests.dart';
 import '../widgets.dart';
 import 'audit_screen.dart';
@@ -155,6 +156,26 @@ class _StoreDetailScreenState extends State<StoreDetailScreen> {
     }
   }
 
+  /// Export this store's products (company name read once for the file).
+  Future<void> _exportStore(Store store, {required bool isAdmin}) async {
+    Company? company;
+    try {
+      company = await Db.watchCompany(store.companyId).first;
+    } catch (_) {
+      company = null;
+    }
+    if (!mounted) return;
+    final companyName = company?.name ?? '';
+    await exportProducts(
+      context,
+      scope: companyName.isEmpty ? store.name : '$companyName · ${store.name}',
+      products: _latest,
+      companies: [if (company != null) company],
+      stores: [store],
+      isAdmin: isAdmin,
+    );
+  }
+
   /// Pick a product in this store (products without a barcode first) and save [code] as its barcode.
   Future<void> _linkBarcode(String code) async {
     final picked = await showModalBottomSheet<Product>(
@@ -221,6 +242,11 @@ class _StoreDetailScreenState extends State<StoreDetailScreen> {
                       tooltip: 'Scan to find a product',
                       icon: const Icon(Icons.qr_code_scanner),
                       onPressed: () => _scanToFind(store, isAdmin: isAdmin),
+                    ),
+                    IconButton(
+                      tooltip: 'Export products (Excel, PDF, PNG)',
+                      icon: const Icon(Icons.ios_share),
+                      onPressed: _latest.isEmpty ? null : () => _exportStore(store, isAdmin: isAdmin),
                     ),
                     IconButton(
                       tooltip: 'View & print table',
