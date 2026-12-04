@@ -63,6 +63,8 @@ class _SalesScreenState extends State<SalesScreen> {
         t == null ? '' : '${formatDate(t)} ${two(t.hour)}:${two(t.minute)}',
         s.createdByName,
         [s.customerName, s.customerPhone].where((x) => x.isNotEmpty).join(' '),
+        s.delivery ? 'Delivery' : 'In store',
+        s.discountAmount > 0 ? '${s.discountPercent.toStringAsFixed(s.discountPercent % 1 == 0 ? 0 : 1)}%' : '',
         payMethodLabel(s.method),
         count(s.units),
         money(s.total),
@@ -73,10 +75,12 @@ class _SalesScreenState extends State<SalesScreen> {
     }
     return TableData(
       title: 'Till sales – $_rangeLabel',
-      headers: const ['Receipt', 'Date', 'Served by', 'Customer', 'Paid by', 'Items', 'Total', 'Refunded', 'Net', 'Status'],
+      headers: const [
+        'Receipt', 'Date', 'Served by', 'Customer', 'Type', 'Discount', 'Paid by', 'Items', 'Total', 'Refunded', 'Net', 'Status'
+      ],
       rows: rows,
-      numericColumns: const {5, 6, 7, 8},
-      totals: ['TOTAL', '', '', '', '', count(units), money(total), money(refunded), money(total - refunded), ''],
+      numericColumns: const {7, 8, 9, 10},
+      totals: ['TOTAL', '', '', '', '', '', '', count(units), money(total), money(refunded), money(total - refunded), ''],
     );
   }
 
@@ -151,6 +155,8 @@ class _SalesScreenState extends State<SalesScreen> {
                           '${s.createdAt!.hour.toString().padLeft(2, '0')}:${s.createdAt!.minute.toString().padLeft(2, '0')}',
                         if (s.customerName.isNotEmpty) s.customerName,
                         payMethodLabel(s.method),
+                        if (s.delivery) 'Delivery',
+                        if (s.discountAmount > 0) '−${s.discountPercent.toStringAsFixed(s.discountPercent % 1 == 0 ? 0 : 1)}%',
                         if (s.refundedTotal > 0) '${s.statusLabel} ${money(s.refundedTotal)}',
                       ].join(' · ')),
                       trailing: const Icon(Icons.chevron_right),
@@ -255,6 +261,24 @@ class SaleDetailScreen extends StatelessWidget {
                     leading: const Icon(Icons.person_outline),
                     title: Text(s.customerName.isEmpty ? 'Customer' : s.customerName),
                     subtitle: s.customerPhone.isEmpty ? null : Text(s.customerPhone),
+                  ),
+                ),
+              if (s.delivery)
+                Card(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  child: ListTile(
+                    leading: const Icon(Icons.local_shipping_outlined),
+                    title: const Text('Home delivery'),
+                    subtitle: Text(s.deliveryAddress.isEmpty ? 'No address' : s.deliveryAddress),
+                  ),
+                ),
+              if (s.discountAmount > 0)
+                Card(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  child: ListTile(
+                    leading: const Icon(Icons.percent),
+                    title: Text('Discount ${s.discountPercent.toStringAsFixed(s.discountPercent % 1 == 0 ? 0 : 1)}% · −${money(s.discountAmount)}'),
+                    subtitle: Text('Before discount ${money(s.subtotal)}'),
                   ),
                 ),
               if (s.method == PayMethod.credit)
@@ -367,7 +391,7 @@ class _RefundSheetState extends State<_RefundSheet> {
   double get _total {
     var t = 0.0;
     for (var i = 0; i < _qty.length; i++) {
-      t += _qty[i] * widget.sale.lines[i].unitPrice;
+      t += _qty[i] * widget.sale.paidUnitPrice(widget.sale.lines[i]);
     }
     return t;
   }
@@ -408,7 +432,7 @@ class _RefundSheetState extends State<_RefundSheet> {
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text(lines[i].name, maxLines: 2, overflow: TextOverflow.ellipsis),
-                    Text('${money(lines[i].unitPrice)} each · up to ${lines[i].refundable}',
+                    Text('${money(widget.sale.paidUnitPrice(lines[i]))} each · up to ${lines[i].refundable}',
                         style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 12)),
                   ]),
                 ),

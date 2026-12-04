@@ -15,7 +15,9 @@ import 'data.dart';
 //    lines: [{productId, name, sku, storeId, storeName, companyId, companyName,
 //             qty, unitPrice, refundedQty}]
 //    total, units
-//    customerName, customerPhone   (optional; needed for credit)
+//    customerName, customerPhone   (optional; needed for credit and delivery)
+//    fulfilment        store | delivery;  deliveryAddress (delivery only)
+//    subtotal, discountPercent, discountAmount   total = subtotal − discount
 //    method            cash | card | credit | split    (card is taken on the card machine by hand;
 //                      credit = customer pays later; split = part card, part cash)
 //    cardAmount, cashAmount         how the total was paid (split shows both)
@@ -160,6 +162,14 @@ class Sale {
   final String customerPhone;
   final double cardAmount;
   final double cashAmount;
+  final double subtotal;
+  final double discountPercent;
+  final double discountAmount;
+  final bool delivery;
+  final String deliveryAddress;
+
+  /// What one unit of a line actually cost the customer (after the sale's discount).
+  double paidUnitPrice(SaleLine l) => l.unitPrice * (1 - discountPercent / 100);
 
   /// Amount the customer still owes (credit sales), after refunds.
   double get creditDue => method == PayMethod.credit ? net : 0;
@@ -181,7 +191,12 @@ class Sale {
     this.customerPhone = '',
     this.cardAmount = 0,
     this.cashAmount = 0,
-  });
+    double? subtotal,
+    this.discountPercent = 0,
+    this.discountAmount = 0,
+    this.delivery = false,
+    this.deliveryAddress = '',
+  }) : subtotal = subtotal ?? total;
 
   int get units => lines.fold(0, (a, l) => a + l.qty);
   double get net => total - refundedTotal;
@@ -214,6 +229,11 @@ class Sale {
       ],
       customerName: (d['customerName'] as String?) ?? '',
       customerPhone: (d['customerPhone'] as String?) ?? '',
+      subtotal: (d['subtotal'] as num?)?.toDouble(),
+      discountPercent: (d['discountPercent'] as num?)?.toDouble() ?? 0,
+      discountAmount: (d['discountAmount'] as num?)?.toDouble() ?? 0,
+      delivery: d['fulfilment'] == 'delivery',
+      deliveryAddress: (d['deliveryAddress'] as String?) ?? '',
       cardAmount: (d['cardAmount'] as num?)?.toDouble() ??
           (payMethodFrom(d['method'] as String?) == PayMethod.card ? (d['total'] as num?)?.toDouble() ?? 0 : 0),
       cashAmount: (d['cashAmount'] as num?)?.toDouble() ??
@@ -257,9 +277,17 @@ class Pos {
     double cardPart = 0,
     String customerName = '',
     String customerPhone = '',
+    double discountPercent = 0,
+    bool delivery = false,
+    String deliveryAddress = '',
     String note = '',
   }) async {
     if (cart.isEmpty) throw StateError('The basket is empty.');
+    if (discountPercent < 0 || discountPercent > 100) throw StateError('Discount must be between 0% and 100%.');
+    if (delivery &&
+        (customerName.trim().isEmpty || customerPhone.trim().isEmpty || deliveryAddress.trim().isEmpty)) {
+      throw StateError('For a delivery, enter the customer\'s name, phone number and address.');
+    }
     if (method == PayMethod.credit && (customerName.trim().isEmpty || customerPhone.trim().isEmpty)) {
       throw StateError('For a credit sale, enter the customer\'s name and phone number.');
     }
@@ -267,7 +295,9 @@ class Pos {
     if (me == null) throw StateError('Please sign in again.');
     final saleRef = col.doc();
     final number = newNumber();
-    final total = cart.fold<double>(0, (a, l) => a + l.total);
+    final subtotal = cart.fold<double>(0, (a, l) => a + l.total);
+    final discountAmount = double.parse((subtotal * discountPercent / 100).toStringAsFixed(2));
+    final total = subtotal - discountAmount;
     // How the total is paid.
     final double cardAmount, cashAmount;
     switch (method) {
@@ -332,8 +362,13 @@ class Pos {
               unitPrice: l.unitPrice,
             ).toMap(),
         ],
+        'subtotal': subtotal,
+        'discountPercent': discountPercent,
+        'discountAmount': discountAmount,
         'total': total,
         'units': cart.fold<int>(0, (a, l) => a + l.qty),
+        'fulfilment': delivery ? 'delivery' : 'store',
+        if (delivery) 'deliveryAddress': deliveryAddress.trim(),
         'method': method.name,
         'cardAmount': cardAmount,
         'cashAmount': cashAmount,
@@ -413,7 +448,7 @@ class Pos {
       for (final i in wanted.keys) {
         final line = live.lines[i];
         final n = wanted[i]!;
-        final amount = line.unitPrice * n;
+        final amount = double.parse((live.paidUnitPrice(line) * n).toStringAsFixed(2));
         total += amount;
         refundLines.add({'index': i, 'productId': line.productId, 'name': line.name, 'qty': n, 'amount': amount});
         newLines[i] = line.withRefunded(line.refundedQty + n);

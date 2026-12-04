@@ -46,15 +46,24 @@ Future<Uint8List> buildReceiptPdf(Sale s) async {
       if (s.createdByName.isNotEmpty) row('Served by', s.createdByName),
       if (s.customerName.isNotEmpty) row('Customer', s.customerName),
       if (s.customerPhone.isNotEmpty) row('Phone', s.customerPhone),
+      if (s.delivery) ...[
+        row('Order type', 'Home delivery', style: bold),
+        if (s.deliveryAddress.isNotEmpty) pw.Text('Deliver to: ${s.deliveryAddress}', style: small),
+      ],
       pw.Divider(thickness: 0.5),
       for (final l in s.lines) ...[
         pw.Text(l.name, style: const pw.TextStyle(fontSize: 9)),
         row('  ${l.qty} x ${m(l.unitPrice)}', m(l.total)),
-        if (l.refundedQty > 0) row('  refunded ${l.refundedQty}', '-${m(l.unitPrice * l.refundedQty)}', style: small),
+        if (l.refundedQty > 0) row('  refunded ${l.refundedQty}', '-${m(s.paidUnitPrice(l) * l.refundedQty)}', style: small),
         pw.SizedBox(height: 2),
       ],
       pw.Divider(thickness: 0.5),
       row('Items', '${s.units}'),
+      if (s.discountAmount > 0) ...[
+        row('Subtotal', m(s.subtotal)),
+        row('Discount ${s.discountPercent == s.discountPercent.roundToDouble() ? s.discountPercent.toStringAsFixed(0) : s.discountPercent.toStringAsFixed(1)}%',
+            '-${m(s.discountAmount)}'),
+      ],
       row('TOTAL (QAR)', m(s.total), style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)),
       row('Paid by', payMethodLabel(s.method)),
       if (s.method == PayMethod.split) ...[

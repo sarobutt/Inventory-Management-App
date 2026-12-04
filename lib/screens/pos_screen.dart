@@ -383,8 +383,15 @@ class _PaymentSheet extends StatefulWidget {
   State<_PaymentSheet> createState() => _PaymentSheetState();
 }
 
+String _fmtPct(double v) => v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(1);
+
 class _PaymentSheetState extends State<_PaymentSheet> {
   PayMethod _method = PayMethod.cash;
+  bool _delivery = false;
+  double _discount = 0; // percent
+  final _address = TextEditingController();
+  final _customDiscount = TextEditingController();
+  bool _customDiscountOn = false;
   final _name = TextEditingController();
   final _phone = TextEditingController();
   final _received = TextEditingController();
@@ -396,10 +403,18 @@ class _PaymentSheetState extends State<_PaymentSheet> {
   void dispose() {
     _name.dispose();
     _phone.dispose();
+    _address.dispose();
+    _customDiscount.dispose();
     _received.dispose();
     _cardPart.dispose();
     _note.dispose();
     super.dispose();
+  }
+
+  /// Basket total after the discount.
+  double get _total {
+    final sub = widget.total;
+    return sub - double.parse((sub * _discount / 100).toStringAsFixed(2));
   }
 
   double? get _receivedValue => parseMoney(_received.text);
@@ -407,13 +422,17 @@ class _PaymentSheetState extends State<_PaymentSheet> {
 
   /// Cash the customer has to hand over (all of it for cash, the rest for card + cash).
   double get _cashToPay => switch (_method) {
-        PayMethod.cash => widget.total,
-        PayMethod.split => (widget.total - _cardValue).clamp(0, widget.total).toDouble(),
+        PayMethod.cash => _total,
+        PayMethod.split => (_total - _cardValue).clamp(0, _total).toDouble(),
         _ => 0.0,
       };
 
   Future<void> _complete() async {
-    final total = widget.total;
+    final total = _total;
+    if (_delivery && (_name.text.trim().isEmpty || _phone.text.trim().isEmpty || _address.text.trim().isEmpty)) {
+      showMessage(context, 'For a delivery, enter the customer\'s name, phone number and address.');
+      return;
+    }
     if (_method == PayMethod.credit && (_name.text.trim().isEmpty || _phone.text.trim().isEmpty)) {
       showMessage(context, 'For a credit sale, enter the customer\'s name and phone number.');
       return;
@@ -437,6 +456,9 @@ class _PaymentSheetState extends State<_PaymentSheet> {
         cardPart: _method == PayMethod.split ? _cardValue : 0,
         customerName: _name.text,
         customerPhone: _phone.text,
+        discountPercent: _discount,
+        delivery: _delivery,
+        deliveryAddress: _address.text,
         note: _note.text.trim(),
       );
       if (mounted) Navigator.pop(context, sale);
@@ -450,7 +472,8 @@ class _PaymentSheetState extends State<_PaymentSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final total = widget.total;
+    final subtotal = widget.total;
+    final total = _total;
     final scheme = Theme.of(context).colorScheme;
     final cash = _cashToPay;
     final received = _receivedValue;
@@ -463,7 +486,8 @@ class _PaymentSheetState extends State<_PaymentSheet> {
             for (final step in [10, 50, 100, 500]) ((cash / step).ceil() * step).toDouble(),
           }.where((v) => v >= cash).toList()
           ..sort());
-    final needCustomer = _method == PayMethod.credit;
+    final needCustomer = _method == PayMethod.credit || _delivery;
+    final needWhy = _delivery ? 'Needed for delivery' : 'Needed for credit';
 
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
@@ -473,9 +497,64 @@ class _PaymentSheetState extends State<_PaymentSheet> {
           Text('Total ${money(total)}',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+          if (_discount > 0)
+            Text(
+              '${money(subtotal)} − ${_fmtPct(_discount)}% discount (${money(subtotal - total)})',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: scheme.onSurfaceVariant),
+            ),
           const SizedBox(height: 16),
 
-          // 1. Customer
+          // 0. In store or delivery
+          SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(value: false, label: Text('In store'), icon: Icon(Icons.storefront_outlined)),
+              ButtonSegment(value: true, label: Text('Delivery'), icon: Icon(Icons.local_shipping_outlined)),
+            ],
+            selected: {_delivery},
+            onSelectionChanged: _busy ? null : (v) => setState(() => _delivery = v.first),
+          ),
+          const SizedBox(height: 16),
+
+          // 1. Discount
+          const Text('Discount', style: TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final pct in const [0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 50.0])
+              ChoiceChip(
+                label: Text(pct == 0 ? 'None' : '${_fmtPct(pct)}%'),
+                selected: !_customDiscountOn && _discount == pct,
+                onSelected: _busy
+                    ? null
+                    : (_) => setState(() {
+                          _customDiscountOn = false;
+                          _discount = pct;
+                        }),
+              ),
+            ChoiceChip(
+              label: const Text('Other %'),
+              selected: _customDiscountOn,
+              onSelected: _busy
+                  ? null
+                  : (_) => setState(() {
+                        _customDiscountOn = true;
+                        _discount = (double.tryParse(_customDiscount.text.trim()) ?? 0).clamp(0, 100).toDouble();
+                      }),
+            ),
+          ]),
+          if (_customDiscountOn) ...[
+            const SizedBox(height: 8),
+            TextField(
+              controller: _customDiscount,
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(labelText: 'Discount %', suffixText: '%'),
+              onChanged: (v) => setState(() => _discount = (double.tryParse(v.trim()) ?? 0).clamp(0, 100).toDouble()),
+            ),
+          ],
+          const SizedBox(height: 18),
+
+          // 2. Customer
           Text('Customer${needCustomer ? '' : ' (optional)'}', style: const TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
           TextField(
@@ -484,7 +563,7 @@ class _PaymentSheetState extends State<_PaymentSheet> {
             decoration: InputDecoration(
               labelText: 'Customer name',
               prefixIcon: const Icon(Icons.person_outline),
-              errorText: needCustomer && _name.text.trim().isEmpty ? 'Needed for credit' : null,
+              errorText: needCustomer && _name.text.trim().isEmpty ? needWhy : null,
             ),
             onChanged: (_) => setState(() {}),
           ),
@@ -495,13 +574,28 @@ class _PaymentSheetState extends State<_PaymentSheet> {
             decoration: InputDecoration(
               labelText: 'Phone number',
               prefixIcon: const Icon(Icons.phone_outlined),
-              errorText: needCustomer && _phone.text.trim().isEmpty ? 'Needed for credit' : null,
+              errorText: needCustomer && _phone.text.trim().isEmpty ? needWhy : null,
             ),
             onChanged: (_) => setState(() {}),
           ),
+          if (_delivery) ...[
+            const SizedBox(height: 10),
+            TextField(
+              controller: _address,
+              minLines: 2,
+              maxLines: 4,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: InputDecoration(
+                labelText: 'Delivery address',
+                prefixIcon: const Icon(Icons.location_on_outlined),
+                errorText: _address.text.trim().isEmpty ? 'Needed for delivery' : null,
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+          ],
           const SizedBox(height: 18),
 
-          // 2. Payment
+          // 3. Payment
           const Text('Payment', style: TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
           Wrap(spacing: 8, runSpacing: 8, children: [
