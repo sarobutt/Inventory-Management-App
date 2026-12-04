@@ -40,6 +40,17 @@ class _ScannerScreenState extends State<ScannerScreen> {
     super.dispose();
   }
 
+  /// Turn the camera off before leaving, so it is free the next time the scanner opens
+  /// (in a browser the camera otherwise stays busy until the page is refreshed).
+  Future<void> _close(String value) async {
+    try {
+      await _controller.stop();
+    } catch (_) {
+      // already stopped
+    }
+    if (mounted) Navigator.pop(context, value);
+  }
+
   void _onDetect(BarcodeCapture capture) {
     if (_done) return;
 
@@ -68,7 +79,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
       _done = true;
       HapticFeedback.mediumImpact();
       SystemSound.play(SystemSoundType.click);
-      Navigator.pop(context, value);
+      _close(value);
     } else if (mounted) {
       setState(() {}); // update the progress indicator
     }

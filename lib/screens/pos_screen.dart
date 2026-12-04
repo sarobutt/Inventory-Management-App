@@ -39,10 +39,44 @@ class _PosScreenState extends State<PosScreen> {
   Map<String, Product> _live = {};
 
   @override
+  void initState() {
+    super.initState();
+    HardwareKeyboard.instance.addHandler(_onKey);
+  }
+
+  @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onKey);
     _searchCtrl.dispose();
     _searchFocus.dispose();
     super.dispose();
+  }
+
+  /// A USB / Bluetooth barcode scanner "types" the barcode and presses Enter. If the search
+  /// box isn't focused at that moment (e.g. right after a sale), catch the keys here and
+  /// send them to the search box, so the next scan always works without refreshing.
+  bool _onKey(KeyEvent e) {
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return false; // a dialog/sheet is open
+    if (_searchFocus.hasFocus) return false; // the search box gets it anyway
+    final focused = FocusManager.instance.primaryFocus?.context?.widget;
+    if (focused is EditableText) return false; // typing in another box
+    if (e is! KeyDownEvent) return false;
+    final ch = e.character;
+    if (ch == null || ch.isEmpty || ch.codeUnitAt(0) < 32) return false;
+    _searchCtrl.text = _searchCtrl.text + ch;
+    _searchCtrl.selection = TextSelection.collapsed(offset: _searchCtrl.text.length);
+    setState(() => _q = _searchCtrl.text);
+    _searchFocus.requestFocus(); // Enter then goes to the search box and adds the item
+    return true;
+  }
+
+  void _readyForNext() {
+    if (!mounted) return;
+    setState(() {
+      _searchCtrl.clear();
+      _q = '';
+    });
+    if (kIsWeb) _searchFocus.requestFocus();
   }
 
   double get _total => _cart.fold(0, (a, l) => a + l.total);
@@ -102,7 +136,10 @@ class _PosScreenState extends State<PosScreen> {
 
   Future<void> _scan({required bool isAdmin}) async {
     final code = await Navigator.push<String>(context, MaterialPageRoute(builder: (_) => const ScannerScreen()));
-    if (code == null || !mounted) return;
+    if (code == null || !mounted) {
+      _readyForNext();
+      return;
+    }
     final matches = _sellable.where((p) => sameBarcode(p.sku, code)).toList();
     if (matches.isEmpty) {
       showMessage(context, 'Barcode $code is not in a Display Store.');
@@ -178,9 +215,13 @@ class _PosScreenState extends State<PosScreen> {
       useSafeArea: true,
       builder: (_) => _PaymentSheet(cart: List.of(_cart), total: _total),
     );
-    if (sale == null || !mounted) return;
+    if (sale == null || !mounted) {
+      _readyForNext();
+      return;
+    }
     setState(() => _cart.clear());
     await showReceiptActions(context, sale, title: 'Sale complete');
+    _readyForNext(); // ready to scan the next customer's items
   }
 
   @override
