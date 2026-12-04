@@ -392,6 +392,8 @@ class _PaymentSheetState extends State<_PaymentSheet> {
   final _address = TextEditingController();
   final _customDiscount = TextEditingController();
   bool _customDiscountOn = false;
+  final _amountDiscount = TextEditingController();
+  bool _amountOn = false; // fixed goodwill amount in QAR instead of a percentage
   final _name = TextEditingController();
   final _phone = TextEditingController();
   final _received = TextEditingController();
@@ -405,6 +407,7 @@ class _PaymentSheetState extends State<_PaymentSheet> {
     _phone.dispose();
     _address.dispose();
     _customDiscount.dispose();
+    _amountDiscount.dispose();
     _received.dispose();
     _cardPart.dispose();
     _note.dispose();
@@ -412,10 +415,13 @@ class _PaymentSheetState extends State<_PaymentSheet> {
   }
 
   /// Basket total after the discount.
-  double get _total {
-    final sub = widget.total;
-    return sub - double.parse((sub * _discount / 100).toStringAsFixed(2));
-  }
+  double get _fixedDiscount => (parseMoney(_amountDiscount.text) ?? 0).clamp(0, widget.total).toDouble();
+
+  double get _discountValue => _amountOn
+      ? double.parse(_fixedDiscount.toStringAsFixed(2))
+      : double.parse((widget.total * _discount / 100).toStringAsFixed(2));
+
+  double get _total => widget.total - _discountValue;
 
   double? get _receivedValue => parseMoney(_received.text);
   double get _cardValue => parseMoney(_cardPart.text) ?? 0;
@@ -456,7 +462,8 @@ class _PaymentSheetState extends State<_PaymentSheet> {
         cardPart: _method == PayMethod.split ? _cardValue : 0,
         customerName: _name.text,
         customerPhone: _phone.text,
-        discountPercent: _discount,
+        discountPercent: _amountOn ? 0 : _discount,
+        discountFixed: _amountOn && _fixedDiscount > 0 ? _fixedDiscount : null,
         delivery: _delivery,
         deliveryAddress: _address.text,
         note: _note.text.trim(),
@@ -497,9 +504,11 @@ class _PaymentSheetState extends State<_PaymentSheet> {
           Text('Total ${money(total)}',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
-          if (_discount > 0)
+          if (_discountValue > 0)
             Text(
-              '${money(subtotal)} − ${_fmtPct(_discount)}% discount (${money(subtotal - total)})',
+              _amountOn
+                  ? '${money(subtotal)} − ${money(_discountValue)} goodwill discount'
+                  : '${money(subtotal)} − ${_fmtPct(_discount)}% discount (${money(subtotal - total)})',
               textAlign: TextAlign.center,
               style: TextStyle(color: scheme.onSurfaceVariant),
             ),
@@ -564,11 +573,12 @@ class _PaymentSheetState extends State<_PaymentSheet> {
             for (final pct in const [0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 50.0])
               ChoiceChip(
                 label: Text(pct == 0 ? 'None' : '${_fmtPct(pct)}%'),
-                selected: !_customDiscountOn && _discount == pct,
+                selected: !_customDiscountOn && !_amountOn && _discount == pct,
                 onSelected: _busy
                     ? null
                     : (_) => setState(() {
                           _customDiscountOn = false;
+                          _amountOn = false;
                           _discount = pct;
                         }),
               ),
@@ -578,11 +588,42 @@ class _PaymentSheetState extends State<_PaymentSheet> {
               onSelected: _busy
                   ? null
                   : (_) => setState(() {
+                        _amountOn = false;
                         _customDiscountOn = true;
                         _discount = (double.tryParse(_customDiscount.text.trim()) ?? 0).clamp(0, 100).toDouble();
                       }),
             ),
           ]),
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: ChoiceChip(
+              avatar: const Icon(Icons.volunteer_activism_outlined, size: 18),
+              label: const Text('Amount (QAR) – goodwill'),
+              selected: _amountOn,
+              onSelected: _busy
+                  ? null
+                  : (_) => setState(() {
+                        _amountOn = true;
+                        _customDiscountOn = false;
+                        _discount = 0;
+                      }),
+            ),
+          ),
+          if (_amountOn) ...[
+            const SizedBox(height: 8),
+            TextField(
+              controller: _amountDiscount,
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: InputDecoration(
+                labelText: 'Discount amount (QAR)',
+                prefixText: 'QAR ',
+                helperText: 'Up to ${money(subtotal)}',
+                errorText: (parseMoney(_amountDiscount.text) ?? 0) > subtotal ? 'More than the total' : null,
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+          ],
           if (_customDiscountOn) ...[
             const SizedBox(height: 8),
             TextField(

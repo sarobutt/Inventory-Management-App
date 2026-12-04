@@ -167,6 +167,11 @@ class Sale {
   final double discountAmount;
   final bool delivery;
   final String deliveryAddress;
+  final bool discountIsAmount; // goodwill amount (QAR) rather than a percentage
+
+  String get discountLabel => discountIsAmount
+      ? 'goodwill ${discountAmount.toStringAsFixed(2)}'
+      : '${discountPercent.toStringAsFixed(discountPercent % 1 == 0 ? 0 : 1)}%';
 
   /// What one unit of a line actually cost the customer (after the sale's discount).
   double paidUnitPrice(SaleLine l) => l.unitPrice * (1 - discountPercent / 100);
@@ -196,6 +201,7 @@ class Sale {
     this.discountAmount = 0,
     this.delivery = false,
     this.deliveryAddress = '',
+    this.discountIsAmount = false,
   }) : subtotal = subtotal ?? total;
 
   int get units => lines.fold(0, (a, l) => a + l.qty);
@@ -234,6 +240,7 @@ class Sale {
       discountAmount: (d['discountAmount'] as num?)?.toDouble() ?? 0,
       delivery: d['fulfilment'] == 'delivery',
       deliveryAddress: (d['deliveryAddress'] as String?) ?? '',
+      discountIsAmount: d['discountType'] == 'amount',
       cardAmount: (d['cardAmount'] as num?)?.toDouble() ??
           (payMethodFrom(d['method'] as String?) == PayMethod.card ? (d['total'] as num?)?.toDouble() ?? 0 : 0),
       cashAmount: (d['cashAmount'] as num?)?.toDouble() ??
@@ -278,6 +285,7 @@ class Pos {
     String customerName = '',
     String customerPhone = '',
     double discountPercent = 0,
+    double? discountFixed, // a fixed goodwill amount (QAR) instead of a percentage
     bool delivery = false,
     String deliveryAddress = '',
     String note = '',
@@ -296,7 +304,16 @@ class Pos {
     final saleRef = col.doc();
     final number = newNumber();
     final subtotal = cart.fold<double>(0, (a, l) => a + l.total);
-    final discountAmount = double.parse((subtotal * discountPercent / 100).toStringAsFixed(2));
+    if (discountFixed != null) {
+      if (discountFixed < 0 || discountFixed > subtotal) {
+        throw StateError('The discount can\'t be more than the total.');
+      }
+      // Kept as a percentage too, so refunds give back what was actually paid.
+      discountPercent = subtotal <= 0 ? 0 : discountFixed / subtotal * 100;
+    }
+    final discountAmount = discountFixed != null
+        ? double.parse(discountFixed.toStringAsFixed(2))
+        : double.parse((subtotal * discountPercent / 100).toStringAsFixed(2));
     final total = subtotal - discountAmount;
     // How the total is paid.
     final double cardAmount, cashAmount;
@@ -365,6 +382,7 @@ class Pos {
         'subtotal': subtotal,
         'discountPercent': discountPercent,
         'discountAmount': discountAmount,
+        'discountType': discountFixed != null ? 'amount' : 'percent',
         'total': total,
         'units': cart.fold<int>(0, (a, l) => a + l.qty),
         'fulfilment': delivery ? 'delivery' : 'store',

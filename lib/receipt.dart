@@ -61,7 +61,9 @@ Future<Uint8List> buildReceiptPdf(Sale s) async {
       row('Items', '${s.units}'),
       if (s.discountAmount > 0) ...[
         row('Subtotal', m(s.subtotal)),
-        row('Discount ${s.discountPercent == s.discountPercent.roundToDouble() ? s.discountPercent.toStringAsFixed(0) : s.discountPercent.toStringAsFixed(1)}%',
+        row(s.discountIsAmount
+                ? 'Discount (goodwill)'
+                : 'Discount ${s.discountPercent == s.discountPercent.roundToDouble() ? s.discountPercent.toStringAsFixed(0) : s.discountPercent.toStringAsFixed(1)}%',
             '-${m(s.discountAmount)}'),
       ],
       row('TOTAL (QAR)', m(s.total), style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)),
