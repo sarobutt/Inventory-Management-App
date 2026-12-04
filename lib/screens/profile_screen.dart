@@ -3,9 +3,8 @@ import 'package:flutter/material.dart';
 import '../auth.dart';
 import '../widgets.dart';
 import 'audit_screen.dart';
-import 'odoo_sales_screen.dart';
-import 'odoo_sync_screen.dart';
 import 'orders_screen.dart';
+import 'settings_screen.dart';
 import 'stock_overview_screen.dart';
 import 'requests_screen.dart';
 import 'users_screen.dart';
@@ -100,19 +99,11 @@ class ProfileScreen extends StatelessWidget {
                   ),
                 if (me.isAdmin)
                   ListTile(
-                    leading: const Icon(Icons.point_of_sale),
-                    title: const Text('Odoo sales'),
-                    subtitle: const Text('Till sales and the stock they took off'),
+                    leading: const Icon(Icons.tune),
+                    title: const Text('Shop settings'),
+                    subtitle: const Text('Reorder level for all products'),
                     trailing: const Icon(Icons.chevron_right),
-                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const OdooSalesScreen())),
-                  ),
-                if (me.isAdmin)
-                  ListTile(
-                    leading: const Icon(Icons.sync_alt),
-                    title: const Text('Odoo sync'),
-                    subtitle: const Text('Link stores to Odoo POS, sync status'),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const OdooSyncScreen())),
+                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen())),
                   ),
                 if (me.isAdmin)
                   ListTile(

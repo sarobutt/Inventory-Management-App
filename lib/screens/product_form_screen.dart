@@ -260,7 +260,8 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
       if (_newPhoto != null) {
         await Db.setProductImage(productId, _newPhoto!);
       } else if (_removePhoto && (widget.product?.hasImage ?? false)) {
-        await Db.removeProductImage(productId);
+        // The photo may belong to the same product in another storage unit: remove it there.
+        await Db.removeProductImage(widget.product!.imageId);
       }
       if (mounted) {
         Navigator.pop(context);
@@ -523,11 +524,14 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
               controller: _reorder,
               keyboardType: TextInputType.number,
               inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: const InputDecoration(
-                labelText: 'Reorder level',
-                hintText: 'Default $defaultReorderLevel',
-                helperText: 'Shows “Needs ordering” when stock is at or below this number',
-                prefixIcon: Icon(Icons.notification_important_outlined),
+              enabled: !AppSettings.reorderForAll,
+              decoration: InputDecoration(
+                labelText: 'Reorder level (optional)',
+                hintText: 'Shop setting: ${AppSettings.reorderLevel}',
+                helperText: AppSettings.reorderForAll
+                    ? 'Set for all products in Profile → Shop settings (${AppSettings.reorderLevel})'
+                    : 'Leave empty to use the shop setting (${AppSettings.reorderLevel})',
+                prefixIcon: const Icon(Icons.notification_important_outlined),
               ),
             ),
             const SizedBox(height: 16),

@@ -151,6 +151,22 @@ class Prices {
 /// Stock at or below this level counts as "needs ordering" when a product has no own level.
 const int defaultReorderLevel = 5;
 
+/// Shop-wide settings an admin sets once (Firestore: settings/app).
+class AppSettings {
+  AppSettings._();
+
+  /// Reorder level for products that have none of their own.
+  static int reorderLevel = defaultReorderLevel;
+
+  /// True: use [reorderLevel] for every product, ignoring each product's own level.
+  static bool reorderForAll = false;
+
+  static void apply(Map<String, dynamic>? d) {
+    reorderLevel = (d?['reorderLevel'] as num?)?.toInt() ?? defaultReorderLevel;
+    reorderForAll = d?['reorderForAll'] == true;
+  }
+}
+
 class Product {
   final String id;
   final String companyId;
@@ -177,6 +193,27 @@ class Product {
   final int? imageV;
   bool get hasImage => imageV != null;
 
+  /// Whose photo this is: the product itself, or another product with the same barcode
+  /// (the same item in a different storage unit), so a photo added once shows everywhere.
+  final String? imageOwner;
+  String get imageId => imageOwner ?? id;
+
+  Product withImage(String owner, int v) => Product(
+        id: id,
+        companyId: companyId,
+        storeId: storeId,
+        name: name,
+        sku: sku,
+        prices: prices,
+        quantity: quantity,
+        reorderLevel: reorderLevel,
+        description: description,
+        batchCode: batchCode,
+        expiryDate: expiryDate,
+        imageV: v,
+        imageOwner: owner,
+      );
+
   const Product({
     required this.id,
     required this.companyId,
@@ -190,6 +227,7 @@ class Product {
     this.batchCode = '',
     this.expiryDate,
     this.imageV,
+    this.imageOwner,
   });
 
   /// Expired already (expiry date before today).
@@ -200,7 +238,8 @@ class Product {
     return e.isBefore(DateTime(now.year, now.month, now.day));
   }
 
-  int get effectiveReorderLevel => reorderLevel ?? defaultReorderLevel;
+  int get effectiveReorderLevel =>
+      AppSettings.reorderForAll ? AppSettings.reorderLevel : (reorderLevel ?? AppSettings.reorderLevel);
 
   /// No stock left.
   bool get isOutOfStock => quantity <= 0;
@@ -227,6 +266,7 @@ class Product {
         batchCode: batchCode,
         expiryDate: expiryDate,
         imageV: imageV,
+        imageOwner: imageOwner,
       );
 
   factory Product.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
@@ -389,7 +429,8 @@ class Db {
   static Future<Uint8List?> productImage(Product p) async {
     final v = p.imageV;
     if (v == null) return null;
-    final key = '${p.id}@$v';
+    final id = p.imageId;
+    final key = '$id@$v';
     final memo = _imageMemo[key];
     if (memo != null) return memo;
     Uint8List? fromSnap(DocumentSnapshot<Map<String, dynamic>> snap) {
@@ -401,13 +442,13 @@ class Db {
 
     Uint8List? bytes;
     try {
-      bytes = fromSnap(await _images.doc(p.id).get(const GetOptions(source: Source.cache)));
+      bytes = fromSnap(await _images.doc(id).get(const GetOptions(source: Source.cache)));
     } catch (_) {
       bytes = null; // not cached yet
     }
     if (bytes == null) {
       try {
-        bytes = fromSnap(await _images.doc(p.id).get(const GetOptions(source: Source.server)));
+        bytes = fromSnap(await _images.doc(id).get(const GetOptions(source: Source.server)));
       } catch (_) {
         return null;
       }
@@ -429,7 +470,7 @@ class Db {
     await batch.commit();
   }
 
-  /// Removes a product's photo.
+  /// Removes a photo ([productId] = the product that owns it, see Product.imageId).
   static Future<void> removeProductImage(String productId) async {
     final batch = _fs.batch();
     batch.delete(_images.doc(productId));
@@ -459,10 +500,55 @@ class Db {
         return list;
       }));
   static final _allProducts = _Shared<List<Product>>(() => _products.snapshots().map((s) {
-        final list = s.docs.map(Product.fromDoc).toList();
+        final list = _sharePhotos(s.docs.map(Product.fromDoc).toList());
         list.sort((a, b) => _byName(a.name, b.name));
         return list;
       }));
+
+  /// Products with the same barcode are the same item in different storage units: give
+  /// the ones without a photo the newest photo of any of them (no extra reads or writes).
+  static List<Product> _sharePhotos(List<Product> list) {
+    final best = <String, Product>{};
+    for (final p in list) {
+      final v = p.imageV;
+      if (v == null || p.sku.trim().isEmpty) continue;
+      final k = barcodeKey(p.sku);
+      final cur = best[k];
+      if (cur == null || v > (cur.imageV ?? 0)) best[k] = p;
+    }
+    if (best.isEmpty) return list;
+    return [
+      for (final p in list)
+        if (p.imageV == null && p.sku.trim().isNotEmpty && best.containsKey(barcodeKey(p.sku)))
+          p.withImage(best[barcodeKey(p.sku)]!.id, best[barcodeKey(p.sku)]!.imageV!)
+        else
+          p,
+    ];
+  }
+
+  static final _settings = _Shared<Map<String, dynamic>>(
+      () => _fs.collection('settings').doc('app').snapshots().map((d) {
+            final data = d.data() ?? const <String, dynamic>{};
+            AppSettings.apply(data);
+            return data;
+          }).transform(StreamTransformer<Map<String, dynamic>, Map<String, dynamic>>.fromHandlers(
+            // If settings can't be read (e.g. rules not published yet), use the defaults
+            // rather than stopping the product lists from loading.
+            handleError: (e, st, sink) {
+              AppSettings.apply(null);
+              sink.add(const <String, dynamic>{});
+            },
+          )));
+
+  /// Shop-wide settings (reorder level …); also keeps [AppSettings] up to date.
+  static Stream<Map<String, dynamic>> watchSettings() => _settings.stream;
+
+  static Future<void> saveSettings({required int reorderLevel, required bool reorderForAll}) =>
+      _fs.collection('settings').doc('app').set({
+        'reorderLevel': reorderLevel,
+        'reorderForAll': reorderForAll,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
   static final _allPrices = _Shared<Map<String, Prices>>(
       () => _prices.snapshots().map((s) => {for (final d in s.docs) d.id: Prices.fromAdminDoc(d.data())}));
 
@@ -472,6 +558,7 @@ class Db {
     _allStores.reset();
     _allProducts.reset();
     _allPrices.reset();
+    _settings.reset();
   }
 
   /// Deletes many documents safely (Firestore batches are limited to 500 writes).
@@ -597,7 +684,12 @@ class Db {
     // a store's or company's products are picked out of it here, without extra reads.
     bool keep(Product p) =>
         storeId != null ? p.storeId == storeId : (companyId == null || p.companyId == companyId);
-    final products = _allProducts.stream.map((list) => [for (final p in list) if (keep(p)) p]);
+    // Re-emitted when the shop settings change too (reorder level), so screens update.
+    final products = combineLatest2<List<Product>, Map<String, dynamic>, List<Product>>(
+      _allProducts.stream,
+      _settings.stream,
+      (list, _) => [for (final p in list) if (keep(p)) p],
+    );
     if (!_isAdmin) {
       // Staff: retail price only.
       return products.map((list) => [for (final p in list) p.withPrices(p.prices.retailOnly)]);
@@ -771,7 +863,7 @@ class Db {
     final batch = _fs.batch();
     batch.delete(_prices.doc(product.id));
     batch.delete(_products.doc(product.id));
-    if (product.hasImage) batch.delete(_images.doc(product.id));
+    if (product.hasImage && product.imageId == product.id) batch.delete(_images.doc(product.id));
     batch.set(
       Audit.col.doc(),
       Audit.entry(

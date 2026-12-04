@@ -54,6 +54,12 @@ service cloud.firestore {
           && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)).data.createdBy == request.auth.uid;
     }
 
+    // ---------- shop settings (reorder level …) ----------
+    match /settings/{doc} {
+      allow read: if isActive();
+      allow write: if isAdmin();
+    }
+
     // ---------- setup marker ----------
     match /meta/app {
       allow get: if true;

@@ -21,7 +21,7 @@ class _ProductThumbState extends State<ProductThumb> {
 
   void _load() {
     final p = widget.product;
-    final key = '${p.id}@${p.imageV}';
+    final key = '${p.imageId}@${p.imageV}';
     if (key == _key) return;
     _key = key;
     _future = p.hasImage ? Db.productImage(p) : null;
