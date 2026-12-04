@@ -1,9 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../auth.dart';
-import '../brand.dart';
 import '../data.dart';
-import 'pos_screen.dart';
 import '../product_photo.dart';
 import '../report.dart';
 import '../requests.dart';
@@ -59,14 +57,7 @@ class _CompaniesScreenState extends State<CompaniesScreen> {
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 12,
-        title: const Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            BrandBadge(size: 34),
-            SizedBox(width: 10),
-            Flexible(child: BrandWordmark(fontSize: 20)),
-          ],
-        ),
+        title: const Text('Inventory'),
         actions: [
           _RequestsButton(isAdmin: isAdmin),
           if (isAdmin)
@@ -141,14 +132,6 @@ class _CompaniesScreenState extends State<CompaniesScreen> {
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
                   children: [
-                    if (me != null)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: Text(
-                          'Hello, ${me.displayName.isEmpty ? me.username : me.displayName.split(' ').first} (${me.roleLabel})',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                      ),
                     Padding(
                       padding: const EdgeInsets.only(bottom: 12),
                       child: TextField(
@@ -169,16 +152,6 @@ class _CompaniesScreenState extends State<CompaniesScreen> {
                                 ),
                         ),
                         onChanged: (v) => setState(() => _search = v),
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: FilledButton.icon(
-                        onPressed: () =>
-                            Navigator.push(context, MaterialPageRoute(builder: (_) => const PosScreen())),
-                        style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(56)),
-                        icon: const Icon(Icons.point_of_sale, size: 26),
-                        label: const Text('Point of sale', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
                       ),
                     ),
                     Padding(
