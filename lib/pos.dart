@@ -15,8 +15,11 @@ import 'data.dart';
 //    lines: [{productId, name, sku, storeId, storeName, companyId, companyName,
 //             qty, unitPrice, refundedQty}]
 //    total, units
-//    method            cash | card | other     (card is taken on the card machine by hand)
-//    received, change  (cash only)
+//    customerName, customerPhone   (optional; needed for credit)
+//    method            cash | card | credit | split    (card is taken on the card machine by hand;
+//                      credit = customer pays later; split = part card, part cash)
+//    cardAmount, cashAmount         how the total was paid (split shows both)
+//    received, change  (cash part only)
 //    note
 //    refundedTotal, status (completed | partly_refunded | refunded)
 //    refunds: [{at, byId, byName, method, reason, total, lines: [{index, qty, amount}]}]
@@ -26,13 +29,18 @@ import 'data.dart';
 //  Staff can sell; only admins can refund.
 // =====================================================================
 
-enum PayMethod { cash, card, other }
+enum PayMethod { cash, card, credit, split, other }
+
+/// The ways the till offers (other is only kept for older sales).
+const tillPayMethods = [PayMethod.cash, PayMethod.card, PayMethod.credit, PayMethod.split];
 
 PayMethod payMethodFrom(String? s) => PayMethod.values.firstWhere((m) => m.name == s, orElse: () => PayMethod.cash);
 
 String payMethodLabel(PayMethod m) => switch (m) {
       PayMethod.cash => 'Cash',
       PayMethod.card => 'Card',
+      PayMethod.credit => 'Credit',
+      PayMethod.split => 'Card + cash',
       PayMethod.other => 'Other',
     };
 
@@ -148,6 +156,13 @@ class Sale {
   final String note;
   final double refundedTotal;
   final List<SaleRefund> refunds;
+  final String customerName;
+  final String customerPhone;
+  final double cardAmount;
+  final double cashAmount;
+
+  /// Amount the customer still owes (credit sales), after refunds.
+  double get creditDue => method == PayMethod.credit ? net : 0;
 
   const Sale({
     required this.id,
@@ -162,6 +177,10 @@ class Sale {
     required this.note,
     required this.refundedTotal,
     required this.refunds,
+    this.customerName = '',
+    this.customerPhone = '',
+    this.cardAmount = 0,
+    this.cashAmount = 0,
   });
 
   int get units => lines.fold(0, (a, l) => a + l.qty);
@@ -193,6 +212,12 @@ class Sale {
         for (final r in (d['refunds'] as List? ?? const []))
           if (r is Map) SaleRefund.fromMap(r.cast<String, dynamic>()),
       ],
+      customerName: (d['customerName'] as String?) ?? '',
+      customerPhone: (d['customerPhone'] as String?) ?? '',
+      cardAmount: (d['cardAmount'] as num?)?.toDouble() ??
+          (payMethodFrom(d['method'] as String?) == PayMethod.card ? (d['total'] as num?)?.toDouble() ?? 0 : 0),
+      cashAmount: (d['cashAmount'] as num?)?.toDouble() ??
+          (payMethodFrom(d['method'] as String?) == PayMethod.cash ? (d['total'] as num?)?.toDouble() ?? 0 : 0),
     );
   }
 }
@@ -229,16 +254,43 @@ class Pos {
     required List<CartLine> cart,
     required PayMethod method,
     double? received,
+    double cardPart = 0,
+    String customerName = '',
+    String customerPhone = '',
     String note = '',
   }) async {
     if (cart.isEmpty) throw StateError('The basket is empty.');
+    if (method == PayMethod.credit && (customerName.trim().isEmpty || customerPhone.trim().isEmpty)) {
+      throw StateError('For a credit sale, enter the customer\'s name and phone number.');
+    }
     final me = currentUser.value;
     if (me == null) throw StateError('Please sign in again.');
     final saleRef = col.doc();
     final number = newNumber();
     final total = cart.fold<double>(0, (a, l) => a + l.total);
-    final change = method == PayMethod.cash && received != null ? received - total : null;
-    if (change != null && change < -0.001) throw StateError('Cash received is less than the total.');
+    // How the total is paid.
+    final double cardAmount, cashAmount;
+    switch (method) {
+      case PayMethod.card:
+        cardAmount = total;
+        cashAmount = 0;
+      case PayMethod.split:
+        if (cardPart <= 0 || cardPart >= total) {
+          throw StateError('For card + cash, the card part must be more than 0 and less than the total.');
+        }
+        cardAmount = cardPart;
+        cashAmount = total - cardPart;
+      case PayMethod.cash:
+        cardAmount = 0;
+        cashAmount = total;
+      case PayMethod.credit:
+      case PayMethod.other:
+        cardAmount = 0;
+        cashAmount = 0;
+    }
+    final takesCash = cashAmount > 0;
+    final change = takesCash && received != null ? received - cashAmount : null;
+    if (change != null && change < -0.001) throw StateError('Cash received is less than the cash to pay.');
 
     await _fs.runTransaction((tx) async {
       // 1. Read the live stock of every product (reads must come first).
@@ -283,7 +335,12 @@ class Pos {
         'total': total,
         'units': cart.fold<int>(0, (a, l) => a + l.qty),
         'method': method.name,
-        if (received != null && method == PayMethod.cash) 'received': received,
+        'cardAmount': cardAmount,
+        'cashAmount': cashAmount,
+        if (method == PayMethod.credit) 'creditDue': total,
+        'customerName': customerName.trim(),
+        'customerPhone': customerPhone.trim(),
+        if (received != null && takesCash) 'received': received,
         if (change != null) 'change': change,
         'note': note,
         'refundedTotal': 0,

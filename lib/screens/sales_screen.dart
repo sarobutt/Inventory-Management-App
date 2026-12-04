@@ -62,6 +62,7 @@ class _SalesScreenState extends State<SalesScreen> {
         s.number,
         t == null ? '' : '${formatDate(t)} ${two(t.hour)}:${two(t.minute)}',
         s.createdByName,
+        [s.customerName, s.customerPhone].where((x) => x.isNotEmpty).join(' '),
         payMethodLabel(s.method),
         count(s.units),
         money(s.total),
@@ -72,10 +73,10 @@ class _SalesScreenState extends State<SalesScreen> {
     }
     return TableData(
       title: 'Till sales – $_rangeLabel',
-      headers: const ['Receipt', 'Date', 'Served by', 'Paid by', 'Items', 'Total', 'Refunded', 'Net', 'Status'],
+      headers: const ['Receipt', 'Date', 'Served by', 'Customer', 'Paid by', 'Items', 'Total', 'Refunded', 'Net', 'Status'],
       rows: rows,
-      numericColumns: const {4, 5, 6, 7},
-      totals: ['TOTAL', '', '', '', count(units), money(total), money(refunded), money(total - refunded), ''],
+      numericColumns: const {5, 6, 7, 8},
+      totals: ['TOTAL', '', '', '', '', count(units), money(total), money(refunded), money(total - refunded), ''],
     );
   }
 
@@ -133,9 +134,13 @@ class _SalesScreenState extends State<SalesScreen> {
                       leading: CircleAvatar(
                         backgroundColor: s.refundedTotal > 0 ? scheme.errorContainer : scheme.primaryContainer,
                         child: Icon(
-                          s.method == PayMethod.card
-                              ? Icons.credit_card
-                              : (s.method == PayMethod.cash ? Icons.payments_outlined : Icons.more_horiz),
+                          switch (s.method) {
+                            PayMethod.card => Icons.credit_card,
+                            PayMethod.cash => Icons.payments_outlined,
+                            PayMethod.credit => Icons.schedule,
+                            PayMethod.split => Icons.call_split,
+                            PayMethod.other => Icons.more_horiz,
+                          },
                           color: s.refundedTotal > 0 ? scheme.onErrorContainer : scheme.onPrimaryContainer,
                         ),
                       ),
@@ -144,7 +149,8 @@ class _SalesScreenState extends State<SalesScreen> {
                         s.number,
                         if (s.createdAt != null)
                           '${s.createdAt!.hour.toString().padLeft(2, '0')}:${s.createdAt!.minute.toString().padLeft(2, '0')}',
-                        if (s.createdByName.isNotEmpty) s.createdByName,
+                        if (s.customerName.isNotEmpty) s.customerName,
+                        payMethodLabel(s.method),
                         if (s.refundedTotal > 0) '${s.statusLabel} ${money(s.refundedTotal)}',
                       ].join(' · ')),
                       trailing: const Icon(Icons.chevron_right),
@@ -169,13 +175,17 @@ class _Totals extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final byMethod = <PayMethod, double>{};
     var refunds = 0.0;
     var total = 0.0;
+    var cash = 0.0;
+    var card = 0.0;
+    var credit = 0.0;
     for (final s in sales) {
       total += s.total;
-      byMethod[s.method] = (byMethod[s.method] ?? 0) + s.total;
       refunds += s.refundedTotal;
+      cash += s.cashAmount;
+      card += s.cardAmount;
+      credit += s.method == PayMethod.credit ? s.total : 0;
     }
     return Column(children: [
       StatsRow([
@@ -185,7 +195,9 @@ class _Totals extends StatelessWidget {
       ]),
       const SizedBox(height: 8),
       StatsRow([
-        for (final m in PayMethod.values) (payMethodLabel(m), money(byMethod[m] ?? 0)),
+        ('Cash', money(cash)),
+        ('Card', money(card)),
+        ('Credit', money(credit)),
       ]),
     ]);
   }
@@ -236,9 +248,29 @@ class SaleDetailScreen extends StatelessWidget {
                 ('Status', s.statusLabel),
               ]),
               const SizedBox(height: 8),
+              if (s.customerName.isNotEmpty || s.customerPhone.isNotEmpty)
+                Card(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  child: ListTile(
+                    leading: const Icon(Icons.person_outline),
+                    title: Text(s.customerName.isEmpty ? 'Customer' : s.customerName),
+                    subtitle: s.customerPhone.isEmpty ? null : Text(s.customerPhone),
+                  ),
+                ),
+              if (s.method == PayMethod.credit)
+                Card(
+                  color: scheme.tertiaryContainer,
+                  margin: const EdgeInsets.only(bottom: 8),
+                  child: ListTile(
+                    leading: const Icon(Icons.schedule),
+                    title: Text('On credit – ${money(s.creditDue)} owed'),
+                    subtitle: const Text('The customer pays later.'),
+                  ),
+                ),
               Text([
                 if (t != null) '${formatDate(t)} ${two(t.hour)}:${two(t.minute)}',
                 if (s.createdByName.isNotEmpty) 'Served by ${s.createdByName}',
+                if (s.method == PayMethod.split) 'Card ${money(s.cardAmount)} + cash ${money(s.cashAmount)}',
                 if (s.received != null) 'Cash received ${money(s.received!)}',
                 if (s.change != null) 'Change ${money(s.change!)}',
               ].join(' · ')),
@@ -318,7 +350,12 @@ class _RefundSheetState extends State<_RefundSheet> {
   @override
   void initState() {
     super.initState();
-    _method = widget.sale.method;
+    // Refund the same way it was paid (card + cash refunds default to cash).
+    _method = switch (widget.sale.method) {
+      PayMethod.card => PayMethod.card,
+      PayMethod.credit => PayMethod.credit,
+      _ => PayMethod.cash,
+    };
   }
 
   @override
@@ -395,7 +432,7 @@ class _RefundSheetState extends State<_RefundSheet> {
             segments: const [
               ButtonSegment(value: PayMethod.cash, label: Text('Cash')),
               ButtonSegment(value: PayMethod.card, label: Text('Card')),
-              ButtonSegment(value: PayMethod.other, label: Text('Other')),
+              ButtonSegment(value: PayMethod.credit, label: Text('Credit')),
             ],
             selected: {_method},
             onSelectionChanged: _busy ? null : (v) => setState(() => _method = v.first),

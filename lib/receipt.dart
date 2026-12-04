@@ -44,6 +44,8 @@ Future<Uint8List> buildReceiptPdf(Sale s) async {
       row('Receipt', s.number, style: bold),
       row('Date', '${formatDate(when)} ${two(when.hour)}:${two(when.minute)}'),
       if (s.createdByName.isNotEmpty) row('Served by', s.createdByName),
+      if (s.customerName.isNotEmpty) row('Customer', s.customerName),
+      if (s.customerPhone.isNotEmpty) row('Phone', s.customerPhone),
       pw.Divider(thickness: 0.5),
       for (final l in s.lines) ...[
         pw.Text(l.name, style: const pw.TextStyle(fontSize: 9)),
@@ -55,6 +57,11 @@ Future<Uint8List> buildReceiptPdf(Sale s) async {
       row('Items', '${s.units}'),
       row('TOTAL (QAR)', m(s.total), style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)),
       row('Paid by', payMethodLabel(s.method)),
+      if (s.method == PayMethod.split) ...[
+        row('  Card', m(s.cardAmount)),
+        row('  Cash', m(s.cashAmount)),
+      ],
+      if (s.method == PayMethod.credit) row('Amount owed', m(s.creditDue), style: bold),
       if (s.received != null) row('Cash received', m(s.received!)),
       if (s.change != null) row('Change', m(s.change!)),
       if (s.refundedTotal > 0) ...[

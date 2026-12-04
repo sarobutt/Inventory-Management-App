@@ -373,7 +373,7 @@ class _PosScreenState extends State<PosScreen> {
   }
 }
 
-/// Choose how the customer pays, then complete the sale.
+/// Customer details (optional), how the customer pays, then complete the sale.
 class _PaymentSheet extends StatefulWidget {
   final List<CartLine> cart;
   final double total;
@@ -385,23 +385,47 @@ class _PaymentSheet extends StatefulWidget {
 
 class _PaymentSheetState extends State<_PaymentSheet> {
   PayMethod _method = PayMethod.cash;
+  final _name = TextEditingController();
+  final _phone = TextEditingController();
   final _received = TextEditingController();
+  final _cardPart = TextEditingController();
   final _note = TextEditingController();
   bool _busy = false;
 
   @override
   void dispose() {
+    _name.dispose();
+    _phone.dispose();
     _received.dispose();
+    _cardPart.dispose();
     _note.dispose();
     super.dispose();
   }
 
   double? get _receivedValue => parseMoney(_received.text);
+  double get _cardValue => parseMoney(_cardPart.text) ?? 0;
+
+  /// Cash the customer has to hand over (all of it for cash, the rest for card + cash).
+  double get _cashToPay => switch (_method) {
+        PayMethod.cash => widget.total,
+        PayMethod.split => (widget.total - _cardValue).clamp(0, widget.total).toDouble(),
+        _ => 0.0,
+      };
 
   Future<void> _complete() async {
-    final received = _method == PayMethod.cash ? (_receivedValue ?? widget.total) : null;
-    if (received != null && received + 0.001 < widget.total) {
-      showMessage(context, 'Cash received is less than ${money(widget.total)}.');
+    final total = widget.total;
+    if (_method == PayMethod.credit && (_name.text.trim().isEmpty || _phone.text.trim().isEmpty)) {
+      showMessage(context, 'For a credit sale, enter the customer\'s name and phone number.');
+      return;
+    }
+    if (_method == PayMethod.split && (_cardValue <= 0 || _cardValue >= total)) {
+      showMessage(context, 'Enter the card amount (more than 0 and less than ${money(total)}).');
+      return;
+    }
+    final cash = _cashToPay;
+    final received = cash > 0 ? (_receivedValue ?? cash) : null;
+    if (received != null && received + 0.001 < cash) {
+      showMessage(context, 'Cash received is less than ${money(cash)}.');
       return;
     }
     setState(() => _busy = true);
@@ -410,6 +434,9 @@ class _PaymentSheetState extends State<_PaymentSheet> {
         cart: widget.cart,
         method: _method,
         received: received,
+        cardPart: _method == PayMethod.split ? _cardValue : 0,
+        customerName: _name.text,
+        customerPhone: _phone.text,
         note: _note.text.trim(),
       );
       if (mounted) Navigator.pop(context, sale);
@@ -424,14 +451,19 @@ class _PaymentSheetState extends State<_PaymentSheet> {
   @override
   Widget build(BuildContext context) {
     final total = widget.total;
+    final scheme = Theme.of(context).colorScheme;
+    final cash = _cashToPay;
     final received = _receivedValue;
-    final change = received == null ? null : received - total;
+    final change = received == null || cash <= 0 ? null : received - cash;
     // Handy cash amounts: exact, and the next round notes.
-    final quick = <double>{
-      total,
-      for (final step in [10, 50, 100, 500]) ((total / step).ceil() * step).toDouble(),
-    }.where((v) => v >= total).toList()
-      ..sort();
+    final quick = cash <= 0
+        ? <double>[]
+        : (<double>{
+            cash,
+            for (final step in [10, 50, 100, 500]) ((cash / step).ceil() * step).toDouble(),
+          }.where((v) => v >= cash).toList()
+          ..sort());
+    final needCustomer = _method == PayMethod.credit;
 
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
@@ -439,19 +471,67 @@ class _PaymentSheetState extends State<_PaymentSheet> {
         padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
           Text('Total ${money(total)}',
-              textAlign: TextAlign.center, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
           const SizedBox(height: 16),
-          SegmentedButton<PayMethod>(
-            segments: const [
-              ButtonSegment(value: PayMethod.cash, label: Text('Cash'), icon: Icon(Icons.payments_outlined)),
-              ButtonSegment(value: PayMethod.card, label: Text('Card'), icon: Icon(Icons.credit_card)),
-              ButtonSegment(value: PayMethod.other, label: Text('Other'), icon: Icon(Icons.more_horiz)),
-            ],
-            selected: {_method},
-            onSelectionChanged: _busy ? null : (s) => setState(() => _method = s.first),
+
+          // 1. Customer
+          Text('Customer${needCustomer ? '' : ' (optional)'}', style: const TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _name,
+            textCapitalization: TextCapitalization.words,
+            decoration: InputDecoration(
+              labelText: 'Customer name',
+              prefixIcon: const Icon(Icons.person_outline),
+              errorText: needCustomer && _name.text.trim().isEmpty ? 'Needed for credit' : null,
+            ),
+            onChanged: (_) => setState(() {}),
           ),
-          const SizedBox(height: 16),
-          if (_method == PayMethod.cash) ...[
+          const SizedBox(height: 10),
+          TextField(
+            controller: _phone,
+            keyboardType: TextInputType.phone,
+            decoration: InputDecoration(
+              labelText: 'Phone number',
+              prefixIcon: const Icon(Icons.phone_outlined),
+              errorText: needCustomer && _phone.text.trim().isEmpty ? 'Needed for credit' : null,
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 18),
+
+          // 2. Payment
+          const Text('Payment', style: TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final m in tillPayMethods)
+              ChoiceChip(
+                avatar: Icon(switch (m) {
+                  PayMethod.cash => Icons.payments_outlined,
+                  PayMethod.card => Icons.credit_card,
+                  PayMethod.credit => Icons.schedule,
+                  PayMethod.split => Icons.call_split,
+                  PayMethod.other => Icons.more_horiz,
+                }, size: 18),
+                label: Text(payMethodLabel(m)),
+                selected: _method == m,
+                onSelected: _busy ? null : (_) => setState(() => _method = m),
+              ),
+          ]),
+          const SizedBox(height: 14),
+          if (_method == PayMethod.split) ...[
+            TextField(
+              controller: _cardPart,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(labelText: 'Paid by card (QAR)', prefixIcon: Icon(Icons.credit_card)),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 6),
+            Text('Cash to pay: ${money(cash)}', style: const TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 10),
+          ],
+          if (cash > 0) ...[
             TextField(
               controller: _received,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -471,18 +551,21 @@ class _PaymentSheetState extends State<_PaymentSheet> {
               Text(
                 change < 0 ? 'Short by ${money(-change)}' : 'Change ${money(change)}',
                 textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                  color: change < 0 ? Theme.of(context).colorScheme.error : null,
-                ),
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: change < 0 ? scheme.error : null),
               ),
             ],
-          ] else
+          ],
+          if (_method == PayMethod.card || _method == PayMethod.split)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                'Take ${money(_method == PayMethod.card ? total : _cardValue)} on the card machine, then complete the sale here.',
+                textAlign: TextAlign.center,
+              ),
+            ),
+          if (_method == PayMethod.credit)
             Text(
-              _method == PayMethod.card
-                  ? 'Take the card payment on the card machine, then complete the sale here.'
-                  : 'Record the payment here once it has been received.',
+              'The customer pays later. ${money(total)} is recorded as owed by this customer.',
               textAlign: TextAlign.center,
             ),
           const SizedBox(height: 12),
