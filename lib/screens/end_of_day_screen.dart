@@ -1,4 +1,4 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_firestore/cloud_firestore.dart' show Timestamp;
 import 'package:flutter/material.dart';
 
 import '../data.dart';
@@ -222,10 +222,10 @@ class _EndOfDayScreenState extends State<EndOfDayScreen> {
           'TOTAL',
           '',
           '',
-          count(r.items.fold(0, (a, b) => a + b.sold)),
-          count(r.items.fold(0, (a, b) => a + b.refunded)),
-          count(r.items.fold(0, (a, b) => a + b.net)),
-          money(r.items.fold(0.0, (a, b) => a + b.netAmount)),
+          count(r.items.fold<int>(0, (a, b) => a + b.sold)),
+          count(r.items.fold<int>(0, (a, b) => a + b.refunded)),
+          count(r.items.fold<int>(0, (a, b) => a + b.net)),
+          money(r.items.fold<double>(0.0, (a, b) => a + b.netAmount)),
         ],
       );
 
