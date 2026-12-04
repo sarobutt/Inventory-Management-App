@@ -8,6 +8,7 @@ import '../pos.dart';
 import '../receipt.dart';
 import '../report.dart';
 import '../widgets.dart';
+import 'end_of_day_screen.dart';
 
 enum _Range { today, yesterday, week, month }
 
@@ -95,6 +96,11 @@ class _SalesScreenState extends State<SalesScreen> {
           appBar: AppBar(
             title: const Text('Sales & refunds'),
             actions: [
+              IconButton(
+                tooltip: 'End of day report',
+                icon: const Icon(Icons.summarize_outlined),
+                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const EndOfDayScreen())),
+              ),
               IconButton(
                 tooltip: 'Share or save (PDF, PNG, Excel)',
                 icon: const Icon(Icons.ios_share),

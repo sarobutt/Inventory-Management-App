@@ -5,6 +5,7 @@ import '../brand.dart';
 import '../pos.dart';
 import '../widgets.dart';
 import 'companies_screen.dart';
+import 'end_of_day_screen.dart';
 import 'pos_screen.dart';
 import 'profile_screen.dart';
 
@@ -100,20 +101,28 @@ class _HomeScreenState extends State<HomeScreen> {
                     final items = sales.fold<int>(0, (a, s) => a + s.units);
                     return Card(
                       elevation: 0,
+                      clipBehavior: Clip.antiAlias,
                       color: scheme.surfaceContainerHighest,
-                      child: Padding(
+                      child: InkWell(
+                        onTap: () =>
+                            Navigator.push(context, MaterialPageRoute(builder: (_) => const EndOfDayScreen())),
+                        child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                         child: Row(children: [
                           Icon(Icons.today_outlined, color: scheme.onSurfaceVariant),
                           const SizedBox(width: 12),
                           Expanded(
-                            child: Text('Today', style: TextStyle(color: scheme.onSurfaceVariant, fontWeight: FontWeight.w600)),
+                            child: Text('Today · end of day report',
+                                style: TextStyle(color: scheme.onSurfaceVariant, fontWeight: FontWeight.w600)),
                           ),
                           Text(
                             '${sales.length} ${sales.length == 1 ? 'sale' : 'sales'} · $items items · ${money(total)}',
                             style: const TextStyle(fontWeight: FontWeight.w700),
                           ),
+                          const SizedBox(width: 6),
+                          Icon(Icons.chevron_right, color: scheme.onSurfaceVariant),
                         ]),
+                      ),
                       ),
                     );
                   },
