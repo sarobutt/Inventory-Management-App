@@ -57,47 +57,85 @@ double? defaultDocPrice(OrderDocType t, DocLine l) => t == OrderDocType.purchase
 double? docUnitPrice(OrderDocType t, DocLine l) =>
     (t == OrderDocType.purchaseOrder ? l.poPrice : l.dnPrice) ?? defaultDocPrice(t, l);
 
-/// Line details for the printouts. Older orders did not save prices/batch/expiry with
-/// their lines, so those are read from the products (and admin prices) once.
+/// Line details for the printouts. The batch code and expiry date always come from the
+/// product as it is NOW (an order line only keeps a copy from when it was added, which is
+/// empty if the expiry was entered later). If the product has none, the same product
+/// (same barcode) in another storage unit is used. Prices saved with the line are kept.
 Future<List<DocLine>> docLines(PurchaseOrder o) async {
   final fs = FirebaseFirestore.instance;
-  final need = {for (final l in o.lines) if (!l.hasProductDetails && l.productId.isNotEmpty) l.productId};
+  DateTime? date(Object? v) => v is Timestamp ? v.toDate().toLocal() : null;
+  double? n(Object? v) => (v as num?)?.toDouble();
+
+  // 1. The products themselves (current batch / expiry / retail price).
   final products = <String, Map<String, dynamic>>{};
-  final prices = <String, Map<String, dynamic>>{};
-  for (final id in need) {
+  for (final id in {for (final l in o.lines) if (l.productId.isNotEmpty) l.productId}) {
     try {
       final p = await fs.collection('products').doc(id).get();
       if (p.exists) products[id] = p.data() ?? const {};
-      final pr = await fs.collection('productPrices').doc(id).get();
-      if (pr.exists) prices[id] = pr.data() ?? const {};
     } catch (_) {
-      // Deleted product or no access: fall back to what the line has.
+      // deleted product or no access: use what the line has
     }
   }
-  double? n(Object? v) => (v as num?)?.toDouble();
+
+  // 2. Wholesale prices, only for older lines that didn't save one.
+  final prices = <String, Map<String, dynamic>>{};
+  for (final l in o.lines) {
+    if (l.wholesalePrice != null || l.productId.isEmpty || prices.containsKey(l.productId)) continue;
+    try {
+      final pr = await fs.collection('productPrices').doc(l.productId).get();
+      if (pr.exists) prices[l.productId] = pr.data() ?? const {};
+    } catch (_) {}
+  }
+
+  // 3. Still no batch/expiry? Look at the same product (same barcode) in other storage units.
+  final byBarcode = <String, Map<String, dynamic>>{};
+  for (final l in o.lines) {
+    final own = products[l.productId];
+    final hasExpiry = date(own?['expiryDate']) != null || l.expiryDate != null;
+    final hasBatch = ((own?['batchCode'] as String?) ?? '').isNotEmpty || l.batchCode.isNotEmpty;
+    if ((hasExpiry && hasBatch) || l.sku.trim().isEmpty) continue;
+    final key = barcodeKey(l.sku);
+    if (byBarcode.containsKey(key)) continue;
+    try {
+      final snap = await fs.collection('products').where('sku', whereIn: barcodeVariants(l.sku)).limit(20).get();
+      Map<String, dynamic>? best;
+      for (final d in snap.docs) {
+        final data = d.data();
+        if (date(data['expiryDate']) == null && ((data['batchCode'] as String?) ?? '').isEmpty) continue;
+        // Prefer the same company, then one with both details.
+        final score = (data['companyId'] == l.companyId ? 2 : 0) +
+            (date(data['expiryDate']) != null && ((data['batchCode'] as String?) ?? '').isNotEmpty ? 1 : 0);
+        final bestScore = best == null
+            ? -1
+            : (best['companyId'] == l.companyId ? 2 : 0) +
+                (date(best['expiryDate']) != null && ((best['batchCode'] as String?) ?? '').isNotEmpty ? 1 : 0);
+        if (score > bestScore) best = data;
+      }
+      if (best != null) byBarcode[key] = best;
+    } catch (_) {}
+  }
+
   return [
     for (final l in o.lines)
-      if (l.hasProductDetails || !products.containsKey(l.productId))
-        DocLine(l.productName, l.sku, l.quantity, l.retailPrice, l.wholesalePrice ?? l.unitPrice, l.batchCode,
-            l.expiryDate,
-            poPrice: l.poPrice, dnPrice: l.dnPrice)
-      else
-        DocLine(
+      () {
+        final own = products[l.productId];
+        final twin = l.sku.trim().isEmpty ? null : byBarcode[barcodeKey(l.sku)];
+        final ownBatch = (own?['batchCode'] as String?) ?? '';
+        final twinBatch = (twin?['batchCode'] as String?) ?? '';
+        return DocLine(
           l.productName,
           l.sku,
           l.quantity,
-          n(products[l.productId]!['retailPrice'] ?? products[l.productId]!['price']),
-          n(prices[l.productId]?['wholesale']) ?? l.unitPrice,
-          (products[l.productId]!['batchCode'] as String?) ?? '',
-          products[l.productId]!['expiryDate'] is Timestamp
-              ? (products[l.productId]!['expiryDate'] as Timestamp).toDate().toLocal()
-              : null,
+          l.retailPrice ?? n(own?['retailPrice'] ?? own?['price']),
+          l.wholesalePrice ?? n(prices[l.productId]?['wholesale']) ?? l.unitPrice,
+          ownBatch.isNotEmpty ? ownBatch : (l.batchCode.isNotEmpty ? l.batchCode : twinBatch),
+          date(own?['expiryDate']) ?? l.expiryDate ?? date(twin?['expiryDate']),
           poPrice: l.poPrice,
           dnPrice: l.dnPrice,
-        ),
+        );
+      }(),
   ];
 }
-
 
 String _num(double? v) => v == null ? '' : v.toStringAsFixed(2);
 
