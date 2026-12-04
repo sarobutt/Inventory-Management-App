@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -27,6 +28,7 @@ class _PosScreenState extends State<PosScreen> {
   late final Stream<List<Product>> _products = Db.watchProducts();
 
   final _searchCtrl = TextEditingController();
+  final _searchFocus = FocusNode();
   String _q = '';
   final List<CartLine> _cart = [];
 
@@ -39,6 +41,7 @@ class _PosScreenState extends State<PosScreen> {
   @override
   void dispose() {
     _searchCtrl.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
@@ -75,6 +78,26 @@ class _PosScreenState extends State<PosScreen> {
       _searchCtrl.clear();
       _q = '';
     });
+    // On a computer: ready for the next item (a USB barcode scanner types into this box).
+    if (kIsWeb) _searchFocus.requestFocus();
+  }
+
+  /// Enter in the search box: a barcode scanner (or typing a barcode) adds the product.
+  void _submitSearch(List<Product> hits, {required bool isAdmin}) {
+    final text = _searchCtrl.text.trim();
+    if (text.isEmpty) return;
+    if (hits.length == 1) {
+      _add(hits.first, isAdmin: isAdmin);
+      return;
+    }
+    final exact = _sellable.where((p) => sameBarcode(p.sku, text)).toList();
+    if (exact.isNotEmpty) {
+      exact.sort((a, b) => _stockOf(b).compareTo(_stockOf(a)));
+      _add(exact.first, isAdmin: isAdmin);
+    } else if (hits.isEmpty) {
+      showMessage(context, '"$text" is not in a Display Store.');
+      if (kIsWeb) _searchFocus.requestFocus();
+    }
   }
 
   Future<void> _scan({required bool isAdmin}) async {
@@ -226,8 +249,11 @@ class _PosScreenState extends State<PosScreen> {
                     Expanded(
                       child: TextField(
                         controller: _searchCtrl,
+                        focusNode: _searchFocus,
+                        autofocus: kIsWeb, // on a computer, ready for the barcode scanner
+                        textInputAction: TextInputAction.search,
                         decoration: InputDecoration(
-                          hintText: 'Search product or barcode',
+                          hintText: 'Search product or scan barcode',
                           prefixIcon: const Icon(Icons.search),
                           suffixIcon: _q.isEmpty
                               ? null
@@ -240,9 +266,7 @@ class _PosScreenState extends State<PosScreen> {
                                 ),
                         ),
                         onChanged: (v) => setState(() => _q = v),
-                        onSubmitted: (_) {
-                          if (hits.length == 1) _add(hits.first, isAdmin: isAdmin);
-                        },
+                        onSubmitted: (_) => _submitSearch(hits, isAdmin: isAdmin),
                       ),
                     ),
                     const SizedBox(width: 8),

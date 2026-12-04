@@ -3,9 +3,11 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:printing/printing.dart';
 
+import 'download_stub.dart' if (dart.library.html) 'download_web.dart';
 import 'widgets.dart';
 
 // =====================================================================
@@ -242,6 +244,12 @@ String safeFileName(String name) {
 
 /// Asks where to save [bytes] as [fileName]. Returns true when saved.
 Future<bool> saveBytes(BuildContext context, Uint8List bytes, String fileName) async {
+  if (kIsWeb) {
+    // Browser (Windows / Mac / Chrome): straight to the Downloads folder.
+    downloadFile(bytes, fileName);
+    if (context.mounted) showMessage(context, 'Downloaded $fileName');
+    return true;
+  }
   final saved = await FilePicker.saveFile(dialogTitle: 'Save $fileName', fileName: fileName, bytes: bytes);
   if (saved == null) return false;
   if (context.mounted) showMessage(context, 'Saved $fileName');

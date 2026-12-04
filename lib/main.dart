@@ -36,9 +36,25 @@ class CompanyProductsApp extends StatelessWidget {
         ),
       ),
       // Session sits above the Navigator so every screen can read the signed-in user.
+      // On a computer screen (web), keep the app a comfortable width in the middle.
       builder: (context, child) => ValueListenableBuilder<AppUser?>(
         valueListenable: currentUser,
-        builder: (context, user, _) => Session(user: user, child: child ?? const SizedBox.shrink()),
+        builder: (context, user, _) {
+          final app = Session(user: user, child: child ?? const SizedBox.shrink());
+          return LayoutBuilder(
+            builder: (context, box) => box.maxWidth <= 1000
+                ? app
+                : ColoredBox(
+                    color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 1000),
+                        child: Material(elevation: 2, child: app),
+                      ),
+                    ),
+                  ),
+          );
+        },
       ),
       home: const AuthGate(),
     );

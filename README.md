@@ -363,3 +363,17 @@ when taken, because Firebase Storage needs the paid Blaze plan. The app needs th
 
 and the rules in `firestore.rules` must be published (they add `productImages`).
 Exports (PDF, PNG, Excel) can include the photos: switch "Include product photos" on.
+
+## Web version (Windows / Mac / any computer, in Chrome, Edge or Safari)
+
+Same app and database, hosted free on Firebase Hosting. One-time setup (in VS Code's terminal):
+
+    flutter create --platforms=web .
+    flutterfire configure --platforms=android,ios,web
+    python3 tools/setup_web.py
+    flutter build web --release
+    firebase deploy --only hosting
+
+Open https://<your-project-id>.web.app. To publish an update later: `git pull`,
+`flutter build web --release`, `firebase deploy --only hosting`.
+At a PC till, a USB barcode scanner types into the till's search box and adds the item.
