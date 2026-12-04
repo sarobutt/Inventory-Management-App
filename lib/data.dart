@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 
@@ -171,6 +172,11 @@ class Product {
   /// Expiry date of this stock (date only), null if none.
   final DateTime? expiryDate;
 
+  /// Photo version (changes when the photo changes); null = no photo.
+  /// The photo itself is in productImages/{id}.
+  final int? imageV;
+  bool get hasImage => imageV != null;
+
   const Product({
     required this.id,
     required this.companyId,
@@ -183,6 +189,7 @@ class Product {
     required this.description,
     this.batchCode = '',
     this.expiryDate,
+    this.imageV,
   });
 
   /// Expired already (expiry date before today).
@@ -219,6 +226,7 @@ class Product {
         description: description,
         batchCode: batchCode,
         expiryDate: expiryDate,
+        imageV: imageV,
       );
 
   factory Product.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
@@ -237,6 +245,7 @@ class Product {
       description: (d['description'] as String?) ?? '',
       batchCode: (d['batchCode'] as String?) ?? '',
       expiryDate: d['expiryDate'] is Timestamp ? (d['expiryDate'] as Timestamp).toDate().toLocal() : null,
+      imageV: (d['imageV'] as num?)?.toInt(),
     );
   }
 }
@@ -312,6 +321,68 @@ class Db {
   static CollectionReference<Map<String, dynamic>> get _stores => _fs.collection('stores');
   static CollectionReference<Map<String, dynamic>> get _products => _fs.collection('products');
   static CollectionReference<Map<String, dynamic>> get _prices => _fs.collection('productPrices');
+  static CollectionReference<Map<String, dynamic>> get _images => _fs.collection('productImages');
+
+  // ---------------- product photos ----------------
+  //
+  // Stored in Firestore (productImages/{productId}: {data: Blob, v}) because Firebase
+  // Storage needs the paid plan. Photos are shrunk to ~800 px JPEG (~50–100 KB) when taken.
+  // The product doc's imageV says which version is current, so a photo is read from the
+  // phone's cache when possible and from the server only after it changes.
+
+  static final Map<String, Uint8List> _imageMemo = {};
+
+  /// The product's photo, or null if it has none (or it cannot be read right now).
+  static Future<Uint8List?> productImage(Product p) async {
+    final v = p.imageV;
+    if (v == null) return null;
+    final key = '${p.id}@$v';
+    final memo = _imageMemo[key];
+    if (memo != null) return memo;
+    Uint8List? fromSnap(DocumentSnapshot<Map<String, dynamic>> snap) {
+      final d = snap.data();
+      if (d == null || (d['v'] as num?)?.toInt() != v) return null;
+      final data = d['data'];
+      return data is Blob ? data.bytes : null;
+    }
+
+    Uint8List? bytes;
+    try {
+      bytes = fromSnap(await _images.doc(p.id).get(const GetOptions(source: Source.cache)));
+    } catch (_) {
+      bytes = null; // not cached yet
+    }
+    if (bytes == null) {
+      try {
+        bytes = fromSnap(await _images.doc(p.id).get(const GetOptions(source: Source.server)));
+      } catch (_) {
+        return null;
+      }
+    }
+    if (bytes != null) {
+      if (_imageMemo.length > 300) _imageMemo.clear();
+      _imageMemo[key] = bytes;
+    }
+    return bytes;
+  }
+
+  /// Saves (or replaces) a product's photo. [bytes] should already be shrunk (≤ 900 KB).
+  static Future<void> setProductImage(String productId, Uint8List bytes) async {
+    if (bytes.length > 900 * 1024) throw StateError('Photo is too large – please choose a smaller one.');
+    final v = DateTime.now().millisecondsSinceEpoch;
+    final batch = _fs.batch();
+    batch.set(_images.doc(productId), {'data': Blob(bytes), 'v': v, 'updatedAt': FieldValue.serverTimestamp()});
+    batch.update(_products.doc(productId), {'imageV': v, 'updatedAt': FieldValue.serverTimestamp()});
+    await batch.commit();
+  }
+
+  /// Removes a product's photo.
+  static Future<void> removeProductImage(String productId) async {
+    final batch = _fs.batch();
+    batch.delete(_images.doc(productId));
+    batch.update(_products.doc(productId), {'imageV': FieldValue.delete(), 'updatedAt': FieldValue.serverTimestamp()});
+    await batch.commit();
+  }
 
   static bool get _isAdmin => currentUser.value?.isAdmin ?? false;
 
@@ -492,7 +563,8 @@ class Db {
         'updatedAt': FieldValue.serverTimestamp(),
       };
 
-  static Future<void> createProduct({
+  /// Creates a product and returns its id.
+  static Future<String> createProduct({
     required String companyId,
     required String storeId,
     required String name,
@@ -536,7 +608,8 @@ class Db {
         after: quantity,
       ),
     );
-    return batch.commit();
+    await batch.commit();
+    return ref.id;
   }
 
   static Future<void> updateProduct(
@@ -640,6 +713,7 @@ class Db {
     final batch = _fs.batch();
     batch.delete(_prices.doc(product.id));
     batch.delete(_products.doc(product.id));
+    if (product.hasImage) batch.delete(_images.doc(product.id));
     batch.set(
       Audit.col.doc(),
       Audit.entry(
@@ -713,6 +787,8 @@ class Db {
         final amount = wanted != null && wanted < qty ? wanted : qty;
         final partial = amount < qty;
         final priceSnap = partial && dstRef == null ? await tx.get(_prices.doc(p.id)) : null;
+        final imageSnap =
+            partial && dstRef == null && src['imageV'] != null ? await tx.get(_images.doc(p.id)) : null;
 
         if (partial) {
           // ---- move some units; the product and its requests stay here ----
@@ -734,14 +810,17 @@ class Db {
           } else {
             // Same product in the new store: copy its details and admin prices.
             final newRef = _products.doc();
+            final hasPhoto = imageSnap != null && imageSnap.exists;
             tx.set(newRef, {
               ...src,
               'storeId': target.id,
               'companyId': target.companyId,
               'quantity': amount,
+              if (!hasPhoto) 'imageV': null,
               'createdAt': FieldValue.serverTimestamp(),
               'updatedAt': FieldValue.serverTimestamp(),
             });
+            if (hasPhoto) tx.set(_images.doc(newRef.id), imageSnap!.data()!);
             tx.set(_prices.doc(newRef.id), {
               ...?priceSnap?.data(),
               'storeId': target.id,

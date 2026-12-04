@@ -351,3 +351,15 @@ Then publish the new `firestore.rules` in Firebase Console → Firestore → Rul
 ## Security note
 
 Without sign-in, anyone who has the app's Firebase config can read and change the data. The included rules only check that records are well-formed. This is fine for personal or internal use. Before a public release, add Firebase Authentication and tighten the rules.
+
+
+## Product photos
+
+Photos are stored in Firestore (`productImages/{productId}`), shrunk to about 800 px JPEG
+when taken, because Firebase Storage needs the paid Blaze plan. The app needs the
+`image_picker` package once:
+
+    flutter pub add image_picker
+
+and the rules in `firestore.rules` must be published (they add `productImages`).
+Exports (PDF, PNG, Excel) can include the photos: switch "Include product photos" on.

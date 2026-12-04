@@ -5,6 +5,7 @@ import '../data.dart';
 import '../report.dart';
 import '../widgets.dart';
 import 'company_form_screen.dart';
+import 'import_screen.dart';
 import 'store_detail_screen.dart';
 import 'store_form_screen.dart';
 import 'tables_screen.dart';
@@ -53,6 +54,36 @@ class _CompanyDetailScreenState extends State<CompanyDetailScreen> {
         showError(context, e);
       }
     }
+  }
+
+  /// Import products from Excel/CSV into one of this company's storage units.
+  Future<void> _importInto(Company company, List<Store> stores) async {
+    final store = stores.length == 1
+        ? stores.first
+        : await showDialog<Store>(
+            context: context,
+            builder: (ctx) => SimpleDialog(
+              title: const Text('Import into which storage unit?'),
+              children: [
+                for (final s in stores)
+                  SimpleDialogOption(
+                    onPressed: () => Navigator.pop(ctx, s),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: Text(s.name, style: const TextStyle(fontSize: 16)),
+                    ),
+                  ),
+              ],
+            ),
+          );
+    if (store == null || !mounted) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => ImportScreen(companyId: company.id, storeId: store.id, storeName: store.name),
+      ),
+    );
   }
 
   @override
@@ -171,6 +202,20 @@ class _CompanyDetailScreenState extends State<CompanyDetailScreen> {
                       ('Units', count(totalUnits)),
                       if (isAdmin) ('Stock value', money(totalValue)),
                     ]),
+                    ImportExportBar(
+                      showImport: isAdmin,
+                      onImport: (stores ?? const <Store>[]).isEmpty ? null : () => _importInto(company, stores!),
+                      onExport: products.isEmpty
+                          ? null
+                          : () => exportProducts(
+                                context,
+                                scope: company.name,
+                                products: products,
+                                companies: [company],
+                                stores: stores ?? const <Store>[],
+                                isAdmin: isAdmin,
+                              ),
+                    ),
                     if (lowPerStore.isNotEmpty) ...[
                       const SizedBox(height: 12),
                       NeedsOrderingBanner(

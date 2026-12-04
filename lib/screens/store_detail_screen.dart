@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../auth.dart';
 import '../data.dart';
+import '../product_photo.dart';
 import '../report.dart';
 import '../requests.dart';
 import '../widgets.dart';
@@ -380,6 +381,21 @@ class _StoreDetailScreenState extends State<StoreDetailScreen> {
                         if (isAdmin) ('Stock value', money(totalValue)),
                         if (!isAdmin) ('Pending', count(pendingSnap.data?.length ?? 0)),
                       ]),
+                      ImportExportBar(
+                        showImport: isAdmin,
+                        onImport: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            fullscreenDialog: true,
+                            builder: (_) => ImportScreen(
+                              companyId: store.companyId,
+                              storeId: store.id,
+                              storeName: store.name,
+                            ),
+                          ),
+                        ),
+                        onExport: (all ?? const <Product>[]).isEmpty ? null : () => _exportStore(store, isAdmin: isAdmin),
+                      ),
                       if (!isAdmin)
                         Padding(
                           padding: const EdgeInsets.only(top: 12),
@@ -503,9 +519,11 @@ class _ProductCard extends StatelessWidget {
         onTap: onTap,
         onLongPress: isAdmin ? onDelete : null,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+          padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
           child: Row(
             children: [
+              ProductThumb(p, size: 52),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,

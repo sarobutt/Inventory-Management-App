@@ -1,5 +1,8 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../barcode.dart';
 import '../data.dart';
@@ -44,6 +47,11 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
   late DateTime? _expiry = widget.product?.expiryDate;
   bool _saving = false;
 
+  // Product photo: the saved one, a newly taken/chosen one, or marked for removal.
+  Uint8List? _photo;
+  Uint8List? _newPhoto;
+  bool _removePhoto = false;
+
   // Barcode lookup state
   bool _lookingUp = false;
   String? _lookupNote;
@@ -55,6 +63,12 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
   @override
   void initState() {
     super.initState();
+    final existing = widget.product;
+    if (existing != null && existing.hasImage) {
+      Db.productImage(existing).then((bytes) {
+        if (mounted && bytes != null) setState(() => _photo = bytes);
+      });
+    }
     final sku = widget.initialSku;
     if (sku != null && sku.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -212,7 +226,9 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
       final reorderText = _reorder.text.trim();
       final reorderLevel = reorderText.isEmpty ? null : int.tryParse(reorderText);
       final description = _description.text.trim();
+      final String productId;
       if (_isEdit) {
+        productId = widget.product!.id;
         await Db.updateProduct(
           widget.product!.id,
           companyId: widget.companyId,
@@ -228,7 +244,7 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
           expiryDate: _expiry,
         );
       } else {
-        await Db.createProduct(
+        productId = await Db.createProduct(
           companyId: widget.companyId,
           storeId: widget.storeId,
           name: name,
@@ -241,6 +257,11 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
           expiryDate: _expiry,
         );
       }
+      if (_newPhoto != null) {
+        await Db.setProductImage(productId, _newPhoto!);
+      } else if (_removePhoto && (widget.product?.hasImage ?? false)) {
+        await Db.removeProductImage(productId);
+      }
       if (mounted) {
         Navigator.pop(context);
         showMessage(context, _isEdit ? 'Product updated' : 'Product added');
@@ -251,6 +272,76 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
         showError(context, e);
       }
     }
+  }
+
+  Future<void> _pickPhoto(ImageSource source) async {
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: source,
+        maxWidth: 800,
+        maxHeight: 800,
+        imageQuality: 70, // small JPEG (~50–100 KB) so it fits the free database
+      );
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      if (bytes.length > 900 * 1024) throw StateError('Photo is too large – please choose a smaller one.');
+      if (mounted) {
+        setState(() {
+          _newPhoto = bytes;
+          _removePhoto = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
+  Widget _photoField() {
+    final scheme = Theme.of(context).colorScheme;
+    final shown = _newPhoto ?? (_removePhoto ? null : _photo);
+    final hadPhoto = widget.product?.hasImage ?? false;
+    return Column(children: [
+      Center(
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
+            width: 160,
+            height: 160,
+            color: scheme.surfaceContainerHighest,
+            child: shown != null
+                ? Image.memory(shown, fit: BoxFit.cover, gaplessPlayback: true)
+                : (hadPhoto && !_removePhoto && _photo == null
+                    ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                    : Icon(Icons.add_a_photo_outlined, size: 48, color: scheme.onSurfaceVariant)),
+          ),
+        ),
+      ),
+      const SizedBox(height: 8),
+      Wrap(alignment: WrapAlignment.center, spacing: 8, children: [
+        TextButton.icon(
+          onPressed: _saving ? null : () => _pickPhoto(ImageSource.camera),
+          icon: const Icon(Icons.photo_camera_outlined),
+          label: const Text('Take photo'),
+        ),
+        TextButton.icon(
+          onPressed: _saving ? null : () => _pickPhoto(ImageSource.gallery),
+          icon: const Icon(Icons.photo_library_outlined),
+          label: const Text('Gallery'),
+        ),
+        if (shown != null)
+          TextButton.icon(
+            onPressed: _saving
+                ? null
+                : () => setState(() {
+                      _newPhoto = null;
+                      _removePhoto = true;
+                    }),
+            icon: const Icon(Icons.delete_outline),
+            label: const Text('Remove'),
+          ),
+      ]),
+      const SizedBox(height: 12),
+    ]);
   }
 
   Future<void> _moveProduct() async {
@@ -332,6 +423,7 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            _photoField(),
             FilledButton.tonalIcon(
               onPressed: _lookingUp || _saving ? null : _scan,
               style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),

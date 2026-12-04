@@ -120,6 +120,15 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
+    // Product photos (small JPEGs stored as bytes). Everyone signed in sees them; admins change them.
+    match /productImages/{id} {
+      allow read: if isActive();
+      allow delete: if isAdmin();
+      allow create, update: if isAdmin()
+                            && request.resource.data.data is bytes
+                            && request.resource.data.data.size() <= 950000;
+    }
+
     // ---------- Odoo sync ----------
     // The sync program (GitHub Actions) uses a service account and bypasses these rules.
     match /odooSync/{doc} {

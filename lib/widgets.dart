@@ -298,3 +298,37 @@ double? parseMoney(String raw) {
   if (t.isEmpty) return null;
   return double.tryParse(t);
 }
+
+/// "Import" and "Export" buttons side by side (Import only shown when [onImport] is given).
+class ImportExportBar extends StatelessWidget {
+  final VoidCallback? onImport;
+  final VoidCallback? onExport;
+  final bool showImport;
+  const ImportExportBar({super.key, this.onImport, this.onExport, this.showImport = true});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Row(children: [
+        if (showImport) ...[
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: onImport,
+              icon: const Icon(Icons.upload_file_outlined),
+              label: const Text('Import'),
+            ),
+          ),
+          const SizedBox(width: 10),
+        ],
+        Expanded(
+          child: OutlinedButton.icon(
+            onPressed: onExport,
+            icon: const Icon(Icons.download_outlined),
+            label: const Text('Export'),
+          ),
+        ),
+      ]),
+    );
+  }
+}

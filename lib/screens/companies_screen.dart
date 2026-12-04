@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../auth.dart';
 import '../brand.dart';
 import '../data.dart';
+import '../product_photo.dart';
 import '../report.dart';
 import '../requests.dart';
 import '../widgets.dart';
@@ -238,7 +239,7 @@ class _CompaniesScreenState extends State<CompaniesScreen> {
                         Card(
                           margin: const EdgeInsets.only(bottom: 8),
                           child: ListTile(
-                            leading: const Icon(Icons.inventory_2_outlined),
+                            leading: ProductThumb(p, size: 44),
                             title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w600)),
                             subtitle: Text([
                               '${companyName[p.companyId] ?? ''} · ${storeName[p.storeId] ?? ''}',
