@@ -221,53 +221,6 @@ The app now requires signing in with a **username and password**. Each account a
 
 > Prices are hidden from staff everywhere in the app. Someone with technical skills could still read them from the database directly. If prices must be strictly secret, they can be moved to an admin-only collection later.
 
-## Odoo sync (POS ⇄ app stock)
-
-The **app is the master stock**. A small sync program, [`sync/odoo_sync.py`](sync/odoo_sync.py), runs **continuously on GitHub Actions (every 2 minutes)**, which is free. Each run lasts about 5½ hours and starts the next one itself. No Firebase Blaze plan is needed.
-
-To stay inside the Firebase free plan (50,000 reads/day), the sync loads the Display Store products **once** per run (and every 6 hours), keeps them in memory, and each 2-minute pass only reads what changed — roughly 5,000–8,000 reads a day in total. Run `cd sync && python3 test_cache.py` to check this offline.
-
-When a product's Display Store stock reaches 0, the sync takes it off the till (Odoo "Available in POS" off) and puts it back when restocked. Odoo Online has no built-in way to block a sale beyond stock, so a product can still be oversold within one sale or in the ~2 minutes before the next sync; the app never goes below 0 and notes the shortfall in the audit. Each run also logs an "orders check" line (counts only) and restarts itself within ~10 minutes when newer sync code is pushed.
-- **Only the store named "Display Store" in each company is affected.** Every paid POS sale **reduces that company's Display Store stock** (the company is found from the product's barcode), and **refunds add it back**. Warehouses and other stores are never touched by Odoo. Each line is applied exactly once and logged in the **Stock audit** as "Odoo POS". Sales whose barcode isn't found wait in **Unmatched POS sales** and are applied automatically once the barcode exists in the app.
-- **App → Odoo** (optional switch): the **Display Store** stock is copied to each synced Odoo shop's stock location as an inventory adjustment, so the till shows the same numbers.
-- **Products are copied to Odoo automatically.** Every product in a Display Store is created in Odoo with its name, barcode (SKU), retail price and cost, and name and price changes follow. **Nothing has to be registered in Odoo by hand.** Sales are matched back by barcode. Any other product in Odoo (e.g. demo products, or one moved out of a Display Unit) is **hidden from the till**, so the till only sells Display Unit products.
-
-### One-time setup
-**1. Odoo** (Custom plan, needed for API access)
-1. **Settings → Users → New**: create a user, e.g. "Beauty Souq Sync", with **Point of Sale: Administrator** and **Inventory: Administrator** rights.
-   Also install the **Point of Sale** app, and create your till under **Point of Sale → Configuration → Point of Sales** if it doesn't exist yet. You don't need to add any products in Odoo.
-2. Log in as that user, then **click the avatar → My Preferences → Account Security → New API Key**. Name it "Beauty Souq" and **copy the key**, because it's shown once.
-3. **Point of Sale → Configuration → Settings → Inventory**: set *Update quantities in stock* to **In real time**, if available.
-4. (Nothing to do for products: the sync creates them.)
-5. Note your **Odoo address** (e.g. `https://beautysouq.odoo.com`) and **database name** (usually `beautysouq`, the part before `.odoo.com`).
-
-**2. Firebase service account** (free, on the Spark plan)
-- Firebase Console → ⚙️ **Project settings → Service accounts → Generate new private key**. A `.json` file downloads. **Keep it secret.**
-
-**3. GitHub secrets**: repository → **Settings → Secrets and variables → Actions → New repository secret**, one for each of these:
-
-| Name | Value |
-|---|---|
-| `FIREBASE_SERVICE_ACCOUNT` | the **entire contents** of the downloaded `.json` file |
-| `ODOO_URL` | e.g. `https://beautysouq.odoo.com` |
-| `ODOO_DB` | *optional*: only if your database name differs from your web address |
-| `ODOO_LOGIN` | the sync user's login email |
-| `ODOO_API_KEY` | the API key from step 1 |
-
-**4. Start it:** GitHub → **Actions** tab → enable workflows if asked → **Odoo stock sync → Run workflow**. A green tick means it connected. After that it runs by itself every ~5 minutes.
-
-**5. In the app** (admin): **Profile → Odoo sync**
-1. The status should say **Sync is running**, and your **Odoo shops** appear in the list.
-2. Check every company has a store named exactly **Display Store**. Then, under **Odoo shops to sync**, switch on your till(s). Choose **All companies** if one till sells every company's products, or pick a company if a till only sells that company's products.
-3. Turn on **Sync POS sales into the app**. Only sales from that moment on are counted.
-4. After checking for a day that POS sales show correctly in the **Stock audit**, turn on **Send app stock to Odoo**.
-
-Also publish the updated `firestore.rules`.
-
-**Notes**
-- GitHub sometimes delays scheduled runs by a few minutes when busy. You can run it any time from **Actions → Odoo stock sync → Run workflow**.
-- This repository is **public**, so the sync logs only counts (no product names or prices), and the keys are stored as encrypted GitHub secrets. GitHub turns off scheduled workflows in public repositories after **60 days without any commits**. If that happens, re-enable it in the Actions tab.
-
 ## Sending Android updates (no cable)
 
 Use **Firebase App Distribution**. It's free and already part of your Firebase project.
@@ -314,8 +267,6 @@ lib/brand.dart                             Beauty Souq name, colours and logo
 lib/auth.dart                              sign-in, profiles, roles, user management
 lib/screens/quick_view_screen.dart         scan a product, see which stores have it
 lib/screens/stock_overview_screen.dart     stock across stores, what needs ordering
-lib/screens/odoo_sync_screen.dart          link stores to Odoo shops, sync status
-sync/odoo_sync.py                          Odoo ⇄ Firestore sync (runs on GitHub Actions)
 lib/orders.dart                            purchase orders, stock deduction, invoice files
 lib/screens/orders_screen.dart             purchase orders list, filters, totals
 lib/screens/order_form_screen.dart         create/complete order, store picker, invoice

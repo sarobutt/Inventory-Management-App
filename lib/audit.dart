@@ -31,7 +31,7 @@ String auditTypeLabel(AuditType t) => switch (t) {
       AuditType.delete => 'Product deleted',
       AuditType.move => 'Moved between stores',
       AuditType.order => 'Purchase order',
-      AuditType.pos => 'Odoo POS',
+      AuditType.pos => 'Old till (before the app POS)', // kept so older audit entries still show
       AuditType.sale => 'Till sale',
       AuditType.refund => 'Till refund',
     };
