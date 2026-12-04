@@ -286,10 +286,10 @@ class Pos {
     if (discountPercent < 0 || discountPercent > 100) throw StateError('Discount must be between 0% and 100%.');
     if (delivery &&
         (customerName.trim().isEmpty || customerPhone.trim().isEmpty || deliveryAddress.trim().isEmpty)) {
-      throw StateError('For a delivery, enter the customer\'s name, phone number and address.');
+      throw StateError('For a delivery, enter the customer or company name, phone number and address.');
     }
     if (method == PayMethod.credit && (customerName.trim().isEmpty || customerPhone.trim().isEmpty)) {
-      throw StateError('For a credit sale, enter the customer\'s name and phone number.');
+      throw StateError('For a credit sale, enter the customer or company name and phone number.');
     }
     final me = currentUser.value;
     if (me == null) throw StateError('Please sign in again.');

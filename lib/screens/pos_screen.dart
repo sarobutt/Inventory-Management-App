@@ -505,6 +505,47 @@ class _PaymentSheetState extends State<_PaymentSheet> {
             ),
           const SizedBox(height: 16),
 
+          // 1. Customer (person or company)
+          Text('Customer / company${needCustomer ? '' : ' (optional)'}', style: const TextStyle(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _name,
+            textCapitalization: TextCapitalization.words,
+            decoration: InputDecoration(
+              labelText: 'Customer or company name',
+              prefixIcon: const Icon(Icons.person_outline),
+              errorText: needCustomer && _name.text.trim().isEmpty ? needWhy : null,
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _phone,
+            keyboardType: TextInputType.phone,
+            decoration: InputDecoration(
+              labelText: 'Phone number',
+              prefixIcon: const Icon(Icons.phone_outlined),
+              errorText: needCustomer && _phone.text.trim().isEmpty ? needWhy : null,
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+          if (_delivery) ...[
+            const SizedBox(height: 10),
+            TextField(
+              controller: _address,
+              minLines: 2,
+              maxLines: 4,
+              textCapitalization: TextCapitalization.sentences,
+              decoration: InputDecoration(
+                labelText: 'Delivery address',
+                prefixIcon: const Icon(Icons.location_on_outlined),
+                errorText: _address.text.trim().isEmpty ? 'Needed for delivery' : null,
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+          ],
+          const SizedBox(height: 18),
+
           // 0. In store or delivery
           SegmentedButton<bool>(
             segments: const [
@@ -516,7 +557,7 @@ class _PaymentSheetState extends State<_PaymentSheet> {
           ),
           const SizedBox(height: 16),
 
-          // 1. Discount
+          // 2. Discount
           const Text('Discount', style: TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
           Wrap(spacing: 8, runSpacing: 8, children: [
@@ -550,47 +591,6 @@ class _PaymentSheetState extends State<_PaymentSheet> {
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
               decoration: const InputDecoration(labelText: 'Discount %', suffixText: '%'),
               onChanged: (v) => setState(() => _discount = (double.tryParse(v.trim()) ?? 0).clamp(0, 100).toDouble()),
-            ),
-          ],
-          const SizedBox(height: 18),
-
-          // 2. Customer
-          Text('Customer${needCustomer ? '' : ' (optional)'}', style: const TextStyle(fontWeight: FontWeight.w600)),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _name,
-            textCapitalization: TextCapitalization.words,
-            decoration: InputDecoration(
-              labelText: 'Customer name',
-              prefixIcon: const Icon(Icons.person_outline),
-              errorText: needCustomer && _name.text.trim().isEmpty ? needWhy : null,
-            ),
-            onChanged: (_) => setState(() {}),
-          ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _phone,
-            keyboardType: TextInputType.phone,
-            decoration: InputDecoration(
-              labelText: 'Phone number',
-              prefixIcon: const Icon(Icons.phone_outlined),
-              errorText: needCustomer && _phone.text.trim().isEmpty ? needWhy : null,
-            ),
-            onChanged: (_) => setState(() {}),
-          ),
-          if (_delivery) ...[
-            const SizedBox(height: 10),
-            TextField(
-              controller: _address,
-              minLines: 2,
-              maxLines: 4,
-              textCapitalization: TextCapitalization.sentences,
-              decoration: InputDecoration(
-                labelText: 'Delivery address',
-                prefixIcon: const Icon(Icons.location_on_outlined),
-                errorText: _address.text.trim().isEmpty ? 'Needed for delivery' : null,
-              ),
-              onChanged: (_) => setState(() {}),
             ),
           ],
           const SizedBox(height: 18),
