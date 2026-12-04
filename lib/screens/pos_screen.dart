@@ -221,7 +221,17 @@ class _PosScreenState extends State<PosScreen> {
     }
     setState(() => _cart.clear());
     await showReceiptActions(context, sale, title: 'Sale complete');
-    _readyForNext(); // ready to scan the next customer's items
+    if (!mounted) return;
+    // Start the next sale on a completely fresh till screen (new scanner, empty basket,
+    // latest stock) – like refreshing, but without reloading the whole website.
+    Navigator.pushReplacement(
+      context,
+      PageRouteBuilder(
+        pageBuilder: (_, __, ___) => const PosScreen(),
+        transitionDuration: Duration.zero,
+        reverseTransitionDuration: Duration.zero,
+      ),
+    );
   }
 
   @override
