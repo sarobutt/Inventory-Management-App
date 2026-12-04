@@ -115,9 +115,12 @@ class _HomeScreenState extends State<HomeScreen> {
                             child: Text('Today · end of day report',
                                 style: TextStyle(color: scheme.onSurfaceVariant, fontWeight: FontWeight.w600)),
                           ),
-                          Text(
-                            '${sales.length} ${sales.length == 1 ? 'sale' : 'sales'} · $items items · ${money(total)}',
-                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          Flexible(
+                            child: Text(
+                              '${sales.length} ${sales.length == 1 ? 'sale' : 'sales'} · $items items · ${money(total)}',
+                              textAlign: TextAlign.right,
+                              style: const TextStyle(fontWeight: FontWeight.w700),
+                            ),
                           ),
                           const SizedBox(width: 6),
                           Icon(Icons.chevron_right, color: scheme.onSurfaceVariant),
