@@ -441,6 +441,7 @@ class _PaymentSheetState extends State<_PaymentSheet> {
   bool _delivery = false;
   double _discount = 0; // percent
   final _address = TextEditingController();
+  final _deliveryCharge = TextEditingController();
   final _customDiscount = TextEditingController();
   bool _customDiscountOn = false;
   final _amountDiscount = TextEditingController();
@@ -457,6 +458,7 @@ class _PaymentSheetState extends State<_PaymentSheet> {
     _name.dispose();
     _phone.dispose();
     _address.dispose();
+    _deliveryCharge.dispose();
     _customDiscount.dispose();
     _amountDiscount.dispose();
     _received.dispose();
@@ -472,7 +474,10 @@ class _PaymentSheetState extends State<_PaymentSheet> {
       ? double.parse(_fixedDiscount.toStringAsFixed(2))
       : double.parse((widget.total * _discount / 100).toStringAsFixed(2));
 
-  double get _total => widget.total - _discountValue;
+  double get _charge => _delivery ? double.parse((parseMoney(_deliveryCharge.text) ?? 0).clamp(0, 1e9).toStringAsFixed(2)) : 0;
+
+  /// Items after the discount, plus the delivery charge.
+  double get _total => widget.total - _discountValue + _charge;
 
   double? get _receivedValue => parseMoney(_received.text);
   double get _cardValue => parseMoney(_cardPart.text) ?? 0;
@@ -517,6 +522,7 @@ class _PaymentSheetState extends State<_PaymentSheet> {
         discountFixed: _amountOn && _fixedDiscount > 0 ? _fixedDiscount : null,
         delivery: _delivery,
         deliveryAddress: _address.text,
+        deliveryCharge: _charge,
         note: _note.text.trim(),
       );
       if (mounted) Navigator.pop(context, sale);
@@ -555,6 +561,9 @@ class _PaymentSheetState extends State<_PaymentSheet> {
           Text('Total ${money(total)}',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+          if (_charge > 0)
+            Text('Includes delivery charge ${money(_charge)}',
+                textAlign: TextAlign.center, style: TextStyle(color: scheme.onSurfaceVariant)),
           if (_discountValue > 0)
             Text(
               _amountOn
@@ -614,6 +623,26 @@ class _PaymentSheetState extends State<_PaymentSheet> {
               ),
               onChanged: (_) => setState(() {}),
             ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _deliveryCharge,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(
+                labelText: 'Delivery charge (QAR)',
+                hintText: '0 = free delivery',
+                prefixIcon: Icon(Icons.local_shipping_outlined),
+                prefixText: 'QAR ',
+              ),
+              onChanged: (_) => setState(() {}),
+            ),
+            const SizedBox(height: 6),
+            Wrap(spacing: 8, children: [
+              for (final v in const [0, 10, 15, 20, 25, 30])
+                ActionChip(
+                  label: Text(v == 0 ? 'Free' : 'QAR $v'),
+                  onPressed: () => setState(() => _deliveryCharge.text = v == 0 ? '' : '$v'),
+                ),
+            ]),
           ],
           const SizedBox(height: 18),
 

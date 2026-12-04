@@ -36,6 +36,7 @@ class _DayReport {
   final double card;
   final double credit;
   final int deliveries;
+  final double deliveryCharges;
   // Refunds paid out on the day (also for older sales).
   final double refundCash;
   final double refundCard;
@@ -55,6 +56,7 @@ class _DayReport {
     required this.card,
     required this.credit,
     required this.deliveries,
+    required this.deliveryCharges,
     required this.refundCash,
     required this.refundCard,
     required this.refundCredit,
@@ -84,7 +86,9 @@ Future<_DayReport> _build(DateTime day) async {
   var units = 0;
   var gross = 0.0, discounts = 0.0, total = 0.0, cash = 0.0, card = 0.0, credit = 0.0;
   var deliveries = 0;
+  var deliveryCharges = 0.0;
   for (final s in sales) {
+    deliveryCharges += s.deliveryCharge;
     units += s.units;
     gross += s.subtotal;
     discounts += s.discountAmount;
@@ -140,6 +144,7 @@ Future<_DayReport> _build(DateTime day) async {
     card: card,
     credit: credit,
     deliveries: deliveries,
+    deliveryCharges: deliveryCharges,
     refundCash: rCash,
     refundCard: rCard,
     refundCredit: rCredit,
@@ -190,6 +195,7 @@ class _EndOfDayScreenState extends State<EndOfDayScreen> {
         if (r.deliveries > 0) ('Deliveries', count(r.deliveries)),
         ('Sales before discount', money(r.gross)),
         ('Discounts given', r.discounts > 0 ? '−${money(r.discounts)}' : money(0)),
+        if (r.deliveryCharges > 0) ('Delivery charges', money(r.deliveryCharges)),
         ('Total sales', money(r.total)),
         ('  Cash', money(r.cash)),
         ('  Card', money(r.card)),

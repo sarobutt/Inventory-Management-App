@@ -274,7 +274,7 @@ class SaleDetailScreen extends StatelessWidget {
                   margin: const EdgeInsets.only(bottom: 8),
                   child: ListTile(
                     leading: const Icon(Icons.local_shipping_outlined),
-                    title: const Text('Home delivery'),
+                    title: Text(s.deliveryCharge > 0 ? 'Home delivery · charge ${money(s.deliveryCharge)}' : 'Home delivery'),
                     subtitle: Text(s.deliveryAddress.isEmpty ? 'No address' : s.deliveryAddress),
                   ),
                 ),

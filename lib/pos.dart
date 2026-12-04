@@ -17,7 +17,8 @@ import 'data.dart';
 //    total, units
 //    customerName, customerPhone   (optional; needed for credit and delivery)
 //    fulfilment        store | delivery;  deliveryAddress (delivery only)
-//    subtotal, discountPercent, discountAmount   total = subtotal − discount
+//    subtotal, discountPercent, discountAmount, deliveryCharge
+//                      total = subtotal − discount + delivery charge
 //    method            cash | card | credit | split    (card is taken on the card machine by hand;
 //                      credit = customer pays later; split = part card, part cash)
 //    cardAmount, cashAmount         how the total was paid (split shows both)
@@ -167,6 +168,7 @@ class Sale {
   final double discountAmount;
   final bool delivery;
   final String deliveryAddress;
+  final double deliveryCharge;
   final bool discountIsAmount; // goodwill amount (QAR) rather than a percentage
 
   String get discountLabel => discountIsAmount
@@ -201,6 +203,7 @@ class Sale {
     this.discountAmount = 0,
     this.delivery = false,
     this.deliveryAddress = '',
+    this.deliveryCharge = 0,
     this.discountIsAmount = false,
   }) : subtotal = subtotal ?? total;
 
@@ -240,6 +243,7 @@ class Sale {
       discountAmount: (d['discountAmount'] as num?)?.toDouble() ?? 0,
       delivery: d['fulfilment'] == 'delivery',
       deliveryAddress: (d['deliveryAddress'] as String?) ?? '',
+      deliveryCharge: (d['deliveryCharge'] as num?)?.toDouble() ?? 0,
       discountIsAmount: d['discountType'] == 'amount',
       cardAmount: (d['cardAmount'] as num?)?.toDouble() ??
           (payMethodFrom(d['method'] as String?) == PayMethod.card ? (d['total'] as num?)?.toDouble() ?? 0 : 0),
@@ -288,8 +292,11 @@ class Pos {
     double? discountFixed, // a fixed goodwill amount (QAR) instead of a percentage
     bool delivery = false,
     String deliveryAddress = '',
+    double deliveryCharge = 0,
     String note = '',
   }) async {
+    if (deliveryCharge < 0) throw StateError('The delivery charge can\'t be negative.');
+    final charge = delivery ? double.parse(deliveryCharge.toStringAsFixed(2)) : 0.0;
     if (cart.isEmpty) throw StateError('The basket is empty.');
     if (discountPercent < 0 || discountPercent > 100) throw StateError('Discount must be between 0% and 100%.');
     if (delivery &&
@@ -314,7 +321,7 @@ class Pos {
     final discountAmount = discountFixed != null
         ? double.parse(discountFixed.toStringAsFixed(2))
         : double.parse((subtotal * discountPercent / 100).toStringAsFixed(2));
-    final total = subtotal - discountAmount;
+    final total = subtotal - discountAmount + charge;
     // How the total is paid.
     final double cardAmount, cashAmount;
     switch (method) {
@@ -387,6 +394,7 @@ class Pos {
         'units': cart.fold<int>(0, (a, l) => a + l.qty),
         'fulfilment': delivery ? 'delivery' : 'store',
         if (delivery) 'deliveryAddress': deliveryAddress.trim(),
+        if (delivery) 'deliveryCharge': charge,
         'method': method.name,
         'cardAmount': cardAmount,
         'cashAmount': cashAmount,

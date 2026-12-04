@@ -66,6 +66,7 @@ Future<Uint8List> buildReceiptPdf(Sale s) async {
                 : 'Discount ${s.discountPercent == s.discountPercent.roundToDouble() ? s.discountPercent.toStringAsFixed(0) : s.discountPercent.toStringAsFixed(1)}%',
             '-${m(s.discountAmount)}'),
       ],
+      if (s.deliveryCharge > 0) row('Delivery charge', m(s.deliveryCharge)),
       row('TOTAL (QAR)', m(s.total), style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)),
       row('Paid by', payMethodLabel(s.method)),
       if (s.method == PayMethod.split) ...[
