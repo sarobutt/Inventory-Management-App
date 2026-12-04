@@ -42,6 +42,17 @@ service cloud.firestore {
     function changedOnly(fields) {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
     }
+    // A till sale by any active user: may only LOWER a product's stock, and only together
+    // with a sale record they are creating in the same step (so every change is traceable).
+    function isTillSale() {
+      return isActive()
+          && changedOnly(['quantity', 'updatedAt', 'lastSaleId'])
+          && request.resource.data.quantity is int
+          && request.resource.data.quantity >= 0
+          && request.resource.data.quantity < resource.data.quantity
+          && existsAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId))
+          && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)).data.createdBy == request.auth.uid;
+    }
 
     // ---------- setup marker ----------
     match /meta/app {
@@ -99,6 +110,7 @@ service cloud.firestore {
     match /products/{id} {
       allow read: if isActive();
       allow delete: if isAdmin();
+      allow update: if isTillSale();
       allow create, update: if isAdmin() && validName()
                             && request.resource.data.companyId is string
                             && request.resource.data.storeId is string
@@ -142,6 +154,21 @@ service cloud.firestore {
       allow read: if isAdmin();
     }
 
+    // ---------- point of sale ----------
+    // Everyone signed in can sell (record their own sale) and see sales; only admins refund.
+    match /sales/{id} {
+      allow read: if isActive();
+      allow create: if isActive()
+                    && request.resource.data.createdBy == request.auth.uid
+                    && request.resource.data.lines is list
+                    && request.resource.data.lines.size() > 0
+                    && request.resource.data.total is number
+                    && request.resource.data.refundedTotal == 0
+                    && request.resource.data.createdAt == request.time;
+      allow update: if isAdmin();
+      allow delete: if false;
+    }
+
     // ---------- purchase orders (external customers) ----------
     // Admin only. Invoice files are stored in pieces under orderFiles/{orderId}/chunks.
     match /purchaseOrders/{id} {
@@ -161,6 +188,14 @@ service cloud.firestore {
       allow create: if isAdmin()
                     && request.resource.data.productId is string
                     && request.resource.data.delta is int
+                    && request.resource.data.createdAt == request.time;
+      // Staff: only the audit line of their own till sale (stock going down).
+      allow create: if isActive()
+                    && request.resource.data.type == 'sale'
+                    && request.resource.data.userId == request.auth.uid
+                    && request.resource.data.productId is string
+                    && request.resource.data.delta is int
+                    && request.resource.data.delta < 0
                     && request.resource.data.createdAt == request.time;
       allow update, delete: if false;
     }

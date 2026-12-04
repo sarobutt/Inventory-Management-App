@@ -1,0 +1,422 @@
+import 'dart:math';
+
+import 'package:cloud_firestore/cloud_firestore.dart';
+
+import 'audit.dart';
+import 'auth.dart';
+import 'data.dart';
+
+// =====================================================================
+//  Point of sale (the app's own till)
+//
+//  sales/{id}
+//    number            e.g. S261204-095212-K7
+//    createdAt, createdBy, createdByName
+//    lines: [{productId, name, sku, storeId, storeName, companyId, companyName,
+//             qty, unitPrice, refundedQty}]
+//    total, units
+//    method            cash | card | other     (card is taken on the card machine by hand)
+//    received, change  (cash only)
+//    note
+//    refundedTotal, status (completed | partly_refunded | refunded)
+//    refunds: [{at, byId, byName, method, reason, total, lines: [{index, qty, amount}]}]
+//
+//  A sale takes the stock off the product (its Display Store) in the same transaction,
+//  and refuses to sell more than is in stock. Every change goes in the stock audit.
+//  Staff can sell; only admins can refund.
+// =====================================================================
+
+enum PayMethod { cash, card, other }
+
+PayMethod payMethodFrom(String? s) => PayMethod.values.firstWhere((m) => m.name == s, orElse: () => PayMethod.cash);
+
+String payMethodLabel(PayMethod m) => switch (m) {
+      PayMethod.cash => 'Cash',
+      PayMethod.card => 'Card',
+      PayMethod.other => 'Other',
+    };
+
+/// A product in the till's basket.
+class CartLine {
+  final Product product;
+  final String storeName;
+  final String companyName;
+  int qty;
+  double unitPrice;
+  CartLine(this.product, {required this.storeName, required this.companyName, this.qty = 1, required this.unitPrice});
+  double get total => unitPrice * qty;
+}
+
+class SaleLine {
+  final String productId;
+  final String name;
+  final String sku;
+  final String storeId;
+  final String storeName;
+  final String companyId;
+  final String companyName;
+  final int qty;
+  final double unitPrice;
+  final int refundedQty;
+
+  const SaleLine({
+    required this.productId,
+    required this.name,
+    required this.sku,
+    required this.storeId,
+    required this.storeName,
+    required this.companyId,
+    required this.companyName,
+    required this.qty,
+    required this.unitPrice,
+    this.refundedQty = 0,
+  });
+
+  double get total => unitPrice * qty;
+  int get refundable => qty - refundedQty;
+
+  Map<String, dynamic> toMap() => {
+        'productId': productId,
+        'name': name,
+        'sku': sku,
+        'storeId': storeId,
+        'storeName': storeName,
+        'companyId': companyId,
+        'companyName': companyName,
+        'qty': qty,
+        'unitPrice': unitPrice,
+        'refundedQty': refundedQty,
+      };
+
+  factory SaleLine.fromMap(Map<String, dynamic> d) => SaleLine(
+        productId: (d['productId'] as String?) ?? '',
+        name: (d['name'] as String?) ?? '',
+        sku: (d['sku'] as String?) ?? '',
+        storeId: (d['storeId'] as String?) ?? '',
+        storeName: (d['storeName'] as String?) ?? '',
+        companyId: (d['companyId'] as String?) ?? '',
+        companyName: (d['companyName'] as String?) ?? '',
+        qty: (d['qty'] as num?)?.toInt() ?? 0,
+        unitPrice: (d['unitPrice'] as num?)?.toDouble() ?? 0,
+        refundedQty: (d['refundedQty'] as num?)?.toInt() ?? 0,
+      );
+
+  SaleLine withRefunded(int refunded) => SaleLine(
+        productId: productId,
+        name: name,
+        sku: sku,
+        storeId: storeId,
+        storeName: storeName,
+        companyId: companyId,
+        companyName: companyName,
+        qty: qty,
+        unitPrice: unitPrice,
+        refundedQty: refunded,
+      );
+}
+
+class SaleRefund {
+  final DateTime? at;
+  final String byName;
+  final PayMethod method;
+  final String reason;
+  final double total;
+  final int units;
+  const SaleRefund({this.at, required this.byName, required this.method, required this.reason, required this.total, required this.units});
+
+  factory SaleRefund.fromMap(Map<String, dynamic> d) => SaleRefund(
+        at: d['at'] is Timestamp ? (d['at'] as Timestamp).toDate() : null,
+        byName: (d['byName'] as String?) ?? '',
+        method: payMethodFrom(d['method'] as String?),
+        reason: (d['reason'] as String?) ?? '',
+        total: (d['total'] as num?)?.toDouble() ?? 0,
+        units: [for (final l in (d['lines'] as List? ?? const [])) if (l is Map) (l['qty'] as num?)?.toInt() ?? 0]
+            .fold(0, (a, b) => a + b),
+      );
+}
+
+class Sale {
+  final String id;
+  final String number;
+  final DateTime? createdAt;
+  final String createdByName;
+  final List<SaleLine> lines;
+  final double total;
+  final PayMethod method;
+  final double? received;
+  final double? change;
+  final String note;
+  final double refundedTotal;
+  final List<SaleRefund> refunds;
+
+  const Sale({
+    required this.id,
+    required this.number,
+    required this.createdAt,
+    required this.createdByName,
+    required this.lines,
+    required this.total,
+    required this.method,
+    required this.received,
+    required this.change,
+    required this.note,
+    required this.refundedTotal,
+    required this.refunds,
+  });
+
+  int get units => lines.fold(0, (a, l) => a + l.qty);
+  double get net => total - refundedTotal;
+  bool get fullyRefunded => lines.every((l) => l.refundable <= 0);
+  bool get partlyRefunded => refundedTotal > 0 && !fullyRefunded;
+
+  String get statusLabel => fullyRefunded ? 'Refunded' : (partlyRefunded ? 'Partly refunded' : 'Completed');
+
+  factory Sale.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
+    final d = doc.data() ?? const <String, dynamic>{};
+    final ts = d['createdAt'];
+    return Sale(
+      id: doc.id,
+      number: (d['number'] as String?) ?? doc.id,
+      createdAt: ts is Timestamp ? ts.toDate() : null,
+      createdByName: (d['createdByName'] as String?) ?? '',
+      lines: [
+        for (final l in (d['lines'] as List? ?? const []))
+          if (l is Map) SaleLine.fromMap(l.cast<String, dynamic>()),
+      ],
+      total: (d['total'] as num?)?.toDouble() ?? 0,
+      method: payMethodFrom(d['method'] as String?),
+      received: (d['received'] as num?)?.toDouble(),
+      change: (d['change'] as num?)?.toDouble(),
+      note: (d['note'] as String?) ?? '',
+      refundedTotal: (d['refundedTotal'] as num?)?.toDouble() ?? 0,
+      refunds: [
+        for (final r in (d['refunds'] as List? ?? const []))
+          if (r is Map) SaleRefund.fromMap(r.cast<String, dynamic>()),
+      ],
+    );
+  }
+}
+
+/// Display Stores are the shop floor: the till sells from them (any store whose name contains "display").
+bool isDisplayStore(String name) => name.toLowerCase().contains('display');
+
+class Pos {
+  Pos._();
+
+  static FirebaseFirestore get _fs => FirebaseFirestore.instance;
+  static CollectionReference<Map<String, dynamic>> get col => _fs.collection('sales');
+  static CollectionReference<Map<String, dynamic>> get _products => _fs.collection('products');
+
+  static String _two(int n) => n.toString().padLeft(2, '0');
+
+  static String newNumber() {
+    final n = DateTime.now();
+    const letters = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    final r = Random();
+    final tag = String.fromCharCodes([for (var i = 0; i < 2; i++) letters.codeUnitAt(r.nextInt(letters.length))]);
+    return 'S${_two(n.year % 100)}${_two(n.month)}${_two(n.day)}-${_two(n.hour)}${_two(n.minute)}${_two(n.second)}-$tag';
+  }
+
+  static String _meName() {
+    final me = currentUser.value;
+    if (me == null) return '';
+    return me.displayName.isEmpty ? me.username : me.displayName;
+  }
+
+  /// Sells [cart]: checks the live stock of every product, takes it off and saves the sale,
+  /// all at once. Throws a readable error if something is no longer in stock.
+  static Future<Sale> completeSale({
+    required List<CartLine> cart,
+    required PayMethod method,
+    double? received,
+    String note = '',
+  }) async {
+    if (cart.isEmpty) throw StateError('The basket is empty.');
+    final me = currentUser.value;
+    if (me == null) throw StateError('Please sign in again.');
+    final saleRef = col.doc();
+    final number = newNumber();
+    final total = cart.fold<double>(0, (a, l) => a + l.total);
+    final change = method == PayMethod.cash && received != null ? received - total : null;
+    if (change != null && change < -0.001) throw StateError('Cash received is less than the total.');
+
+    await _fs.runTransaction((tx) async {
+      // 1. Read the live stock of every product (reads must come first).
+      final snaps = <DocumentSnapshot<Map<String, dynamic>>>[];
+      for (final l in cart) {
+        snaps.add(await tx.get(_products.doc(l.product.id)));
+      }
+      final before = <int>[];
+      for (var i = 0; i < cart.length; i++) {
+        final l = cart[i];
+        final snap = snaps[i];
+        if (!snap.exists) throw StateError('"${l.product.name}" no longer exists.');
+        final qty = (snap.data()?['quantity'] as num?)?.toInt() ?? 0;
+        if (qty < l.qty) {
+          throw StateError(qty <= 0
+              ? '"${l.product.name}" is out of stock.'
+              : 'Only $qty of "${l.product.name}" left in stock.');
+        }
+        before.add(qty);
+      }
+
+      // 2. Save the sale, take the stock off and record it in the audit.
+      tx.set(saleRef, {
+        'number': number,
+        'createdAt': FieldValue.serverTimestamp(),
+        'createdBy': me.uid,
+        'createdByName': _meName(),
+        'lines': [
+          for (final l in cart)
+            SaleLine(
+              productId: l.product.id,
+              name: l.product.name,
+              sku: l.product.sku,
+              storeId: l.product.storeId,
+              storeName: l.storeName,
+              companyId: l.product.companyId,
+              companyName: l.companyName,
+              qty: l.qty,
+              unitPrice: l.unitPrice,
+            ).toMap(),
+        ],
+        'total': total,
+        'units': cart.fold<int>(0, (a, l) => a + l.qty),
+        'method': method.name,
+        if (received != null && method == PayMethod.cash) 'received': received,
+        if (change != null) 'change': change,
+        'note': note,
+        'refundedTotal': 0,
+        'status': 'completed',
+        'refunds': const <Map<String, dynamic>>[],
+      });
+      for (var i = 0; i < cart.length; i++) {
+        final l = cart[i];
+        final after = before[i] - l.qty;
+        tx.update(_products.doc(l.product.id), {
+          'quantity': after,
+          'updatedAt': FieldValue.serverTimestamp(),
+          'lastSaleId': saleRef.id,
+        });
+        tx.set(
+          Audit.col.doc(),
+          Audit.entry(
+            type: AuditType.sale,
+            productId: l.product.id,
+            productName: l.product.name,
+            sku: l.product.sku,
+            storeId: l.product.storeId,
+            companyId: l.product.companyId,
+            place: PlaceNames(l.storeName, l.companyName),
+            before: before[i],
+            after: after,
+            note: 'Till sale $number',
+          ),
+        );
+      }
+    });
+
+    final snap = await saleRef.get();
+    return Sale.fromDoc(snap);
+  }
+
+  /// Refunds [qtyByLine] (sale line index → units). Stock goes back to the same products.
+  /// Admin only.
+  static Future<void> refund(
+    Sale sale, {
+    required Map<int, int> qtyByLine,
+    required PayMethod method,
+    String reason = '',
+  }) async {
+    final wanted = {
+      for (final e in qtyByLine.entries)
+        if (e.value > 0) e.key: e.value
+    };
+    if (wanted.isEmpty) throw StateError('Choose at least one item to refund.');
+    final me = currentUser.value;
+    final saleRef = col.doc(sale.id);
+
+    await _fs.runTransaction((tx) async {
+      final saleSnap = await tx.get(saleRef);
+      if (!saleSnap.exists) throw StateError('This sale no longer exists.');
+      final live = Sale.fromDoc(saleSnap);
+      final productSnaps = <int, DocumentSnapshot<Map<String, dynamic>>>{};
+      for (final i in wanted.keys) {
+        if (i < 0 || i >= live.lines.length) throw StateError('Unknown item.');
+        final line = live.lines[i];
+        if (wanted[i]! > line.refundable) {
+          throw StateError('Only ${line.refundable} of "${line.name}" can still be refunded.');
+        }
+        if (line.productId.isNotEmpty) productSnaps[i] = await tx.get(_products.doc(line.productId));
+      }
+
+      var total = 0.0;
+      final refundLines = <Map<String, dynamic>>[];
+      final newLines = [...live.lines];
+      for (final i in wanted.keys) {
+        final line = live.lines[i];
+        final n = wanted[i]!;
+        final amount = line.unitPrice * n;
+        total += amount;
+        refundLines.add({'index': i, 'productId': line.productId, 'name': line.name, 'qty': n, 'amount': amount});
+        newLines[i] = line.withRefunded(line.refundedQty + n);
+
+        final snap = productSnaps[i];
+        if (snap != null && snap.exists) {
+          final before = (snap.data()?['quantity'] as num?)?.toInt() ?? 0;
+          tx.update(snap.reference, {
+            'quantity': before + n,
+            'updatedAt': FieldValue.serverTimestamp(),
+            'lastSaleId': sale.id,
+          });
+          tx.set(
+            Audit.col.doc(),
+            Audit.entry(
+              type: AuditType.refund,
+              productId: line.productId,
+              productName: line.name,
+              sku: line.sku,
+              storeId: line.storeId,
+              companyId: line.companyId,
+              place: PlaceNames(line.storeName, line.companyName),
+              before: before,
+              after: before + n,
+              note: 'Till refund ${live.number}${reason.isEmpty ? '' : ' – $reason'}',
+            ),
+          );
+        }
+      }
+      final refundedTotal = live.refundedTotal + total;
+      final allBack = newLines.every((l) => l.refundable <= 0);
+      tx.update(saleRef, {
+        'lines': [for (final l in newLines) l.toMap()],
+        'refundedTotal': refundedTotal,
+        'status': allBack ? 'refunded' : 'partly_refunded',
+        'refunds': FieldValue.arrayUnion([
+          {
+            'at': Timestamp.now(),
+            'byId': me?.uid ?? '',
+            'byName': _meName(),
+            'method': method.name,
+            'reason': reason,
+            'total': total,
+            'lines': refundLines,
+          }
+        ]),
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
+  /// Sales between [from] and [to], newest first.
+  static Stream<List<Sale>> watch({required DateTime from, required DateTime to, int limit = 1000}) => col
+      .where('createdAt', isGreaterThanOrEqualTo: Timestamp.fromDate(from))
+      .where('createdAt', isLessThanOrEqualTo: Timestamp.fromDate(to))
+      .orderBy('createdAt', descending: true)
+      .limit(limit)
+      .snapshots()
+      .map((s) => s.docs.map(Sale.fromDoc).toList());
+
+  static Stream<Sale?> watchOne(String id) =>
+      col.doc(id).snapshots().map((d) => d.exists ? Sale.fromDoc(d) : null);
+}

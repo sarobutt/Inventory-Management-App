@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../auth.dart';
 import '../brand.dart';
 import '../data.dart';
+import 'pos_screen.dart';
 import '../product_photo.dart';
 import '../report.dart';
 import '../requests.dart';
@@ -168,6 +169,16 @@ class _CompaniesScreenState extends State<CompaniesScreen> {
                                 ),
                         ),
                         onChanged: (v) => setState(() => _search = v),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: FilledButton.icon(
+                        onPressed: () =>
+                            Navigator.push(context, MaterialPageRoute(builder: (_) => const PosScreen())),
+                        style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(56)),
+                        icon: const Icon(Icons.point_of_sale, size: 26),
+                        label: const Text('Point of sale', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
                       ),
                     ),
                     Padding(

@@ -1,23 +1,17 @@
-name: Odoo stock sync
+name: Odoo stock sync (switched off)
 
-# Each run syncs every 2 minutes for ~5.5 hours, then starts the next run itself,
-# so the sync keeps going around the clock without relying on GitHub's schedule.
-# The schedule below is only a backup that restarts the chain if it ever stops.
-# To stop syncing completely: GitHub -> Actions -> "Odoo stock sync" -> ... -> Disable workflow
-# (or turn "Sync with the Odoo till" off in the app).
+# The shop now uses the app's own point of sale, so the Odoo sync no longer runs on
+# its own. It can still be started by hand (Actions -> Run workflow) if ever needed;
+# a manual run syncs for ~5.5 hours and then stops.
 on:
-  schedule:
-    - cron: "17 */2 * * *"
   workflow_dispatch:
 
-# Never run two syncs at the same time.
 concurrency:
   group: odoo-sync
   cancel-in-progress: false
 
 permissions:
   contents: read
-  actions: write   # lets a run start the next one
 
 jobs:
   sync:
@@ -41,8 +35,3 @@ jobs:
           SYNC_LOOP_MINUTES: "330"
           SYNC_INTERVAL_SECONDS: "120"
         run: python sync/odoo_sync.py
-      - name: Start the next run
-        if: ${{ !cancelled() }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run odoo-sync.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"

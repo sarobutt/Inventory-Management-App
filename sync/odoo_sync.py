@@ -925,6 +925,12 @@ def main() -> int:
     workflow then starts the next run itself."""
     import time
 
+    # The shop now uses the app's own point of sale: the Odoo sync is switched off.
+    # To use it again, set ODOO_SYNC_ENABLED: "1" in .github/workflows/odoo-sync.yml.
+    if os.environ.get("ODOO_SYNC_ENABLED") != "1":
+        print("Odoo sync is switched off (the app's own point of sale is used). Nothing to do.")
+        return 0
+
     import firebase_admin
     from firebase_admin import credentials, firestore
 
