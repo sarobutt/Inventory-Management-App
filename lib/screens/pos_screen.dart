@@ -505,6 +505,17 @@ class _PaymentSheetState extends State<_PaymentSheet> {
             ),
           const SizedBox(height: 16),
 
+          // 0. In store or delivery
+          SegmentedButton<bool>(
+            segments: const [
+              ButtonSegment(value: false, label: Text('In store'), icon: Icon(Icons.storefront_outlined)),
+              ButtonSegment(value: true, label: Text('Delivery'), icon: Icon(Icons.local_shipping_outlined)),
+            ],
+            selected: {_delivery},
+            onSelectionChanged: _busy ? null : (v) => setState(() => _delivery = v.first),
+          ),
+          const SizedBox(height: 16),
+
           // 1. Customer (person or company)
           Text('Customer / company${needCustomer ? '' : ' (optional)'}', style: const TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
@@ -545,17 +556,6 @@ class _PaymentSheetState extends State<_PaymentSheet> {
             ),
           ],
           const SizedBox(height: 18),
-
-          // 0. In store or delivery
-          SegmentedButton<bool>(
-            segments: const [
-              ButtonSegment(value: false, label: Text('In store'), icon: Icon(Icons.storefront_outlined)),
-              ButtonSegment(value: true, label: Text('Delivery'), icon: Icon(Icons.local_shipping_outlined)),
-            ],
-            selected: {_delivery},
-            onSelectionChanged: _busy ? null : (v) => setState(() => _delivery = v.first),
-          ),
-          const SizedBox(height: 16),
 
           // 2. Discount
           const Text('Discount', style: TextStyle(fontWeight: FontWeight.w600)),
