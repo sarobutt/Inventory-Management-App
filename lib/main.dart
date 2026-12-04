@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'package:cloud_firestore/cloud_firestore.dart' show FirebaseFirestore, Settings;
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import 'auth.dart';
@@ -16,6 +18,15 @@ final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  // Keep a copy of the data in the browser too (phones do this already), so reopening the
+  // website soon after does not read everything from the server again.
+  if (kIsWeb) {
+    try {
+      FirebaseFirestore.instance.settings = const Settings(persistenceEnabled: true);
+    } catch (_) {
+      // Not available in this browser (e.g. private window): works without it.
+    }
+  }
   runApp(const CompanyProductsApp());
 }
 
@@ -91,6 +102,7 @@ class _AuthGateState extends State<AuthGate> {
     _profileSub?.cancel();
     _profileSub = null;
     currentUser.value = null;
+    Db.resetCache(); // a different user may see different prices
     if (user == null) _backToHome();
     setState(() {
       _authReady = true;

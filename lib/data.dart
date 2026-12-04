@@ -311,6 +311,59 @@ Stream<R> combineLatest2<A, B, R>(Stream<A> a, Stream<B> b, R Function(A a, B b)
 
 int _byName(String a, String b) => a.toLowerCase().compareTo(b.toLowerCase());
 
+/// One live Firestore listener shared by every screen for the whole session.
+///
+/// Opening a screen again does NOT read the whole collection again: it gets the latest
+/// copy straight away, and only documents that change are read from the server. This keeps
+/// the app far below the free plan's 50,000 reads a day.
+class _Shared<T> {
+  _Shared(this._source);
+  final Stream<T> Function() _source;
+  StreamSubscription<T>? _sub;
+  final StreamController<T> _ctrl = StreamController<T>.broadcast();
+  T? _last;
+  bool _has = false;
+  Object? _error;
+
+  void _start() {
+    _sub ??= _source().listen(
+      (v) {
+        _last = v;
+        _has = true;
+        _error = null;
+        _ctrl.add(v);
+      },
+      onError: (Object e, StackTrace st) {
+        _error = e;
+        _ctrl.addError(e, st);
+        _sub = null; // Firestore closes a listener after an error: start again next time
+      },
+      onDone: () => _sub = null,
+    );
+  }
+
+  Stream<T> get stream {
+    _start();
+    return Stream<T>.multi((m) {
+      if (_has) {
+        m.add(_last as T);
+      } else if (_error != null) {
+        m.addError(_error!);
+      }
+      final s = _ctrl.stream.listen(m.add, onError: m.addError);
+      m.onCancel = s.cancel;
+    });
+  }
+
+  void reset() {
+    _sub?.cancel();
+    _sub = null;
+    _last = null;
+    _has = false;
+    _error = null;
+  }
+}
+
 // ---------------- Firestore CRUD ----------------
 
 class Db {
@@ -388,14 +441,37 @@ class Db {
 
   /// Pulls the latest data from the server (used by pull-to-refresh).
   /// Throws if the device is offline.
+  /// Pull-to-refresh. The lists are already live (they update by themselves), so this no
+  /// longer re-reads every document – that used up the free daily allowance quickly.
   static Future<void> refresh() async {
-    const server = GetOptions(source: Source.server);
-    await Future.wait([
-      _companies.get(server),
-      _stores.get(server),
-      _products.get(server),
-      if (_isAdmin) _prices.get(server),
-    ]);
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+  }
+
+  // ---- one shared live listener per collection (see _Shared) ----
+  static final _allCompanies = _Shared<List<Company>>(() => _companies.snapshots().map((s) {
+        final list = s.docs.map(Company.fromDoc).toList();
+        list.sort((a, b) => _byName(a.name, b.name));
+        return list;
+      }));
+  static final _allStores = _Shared<List<Store>>(() => _stores.snapshots().map((s) {
+        final list = s.docs.map(Store.fromDoc).toList();
+        list.sort((a, b) => _byName(a.name, b.name));
+        return list;
+      }));
+  static final _allProducts = _Shared<List<Product>>(() => _products.snapshots().map((s) {
+        final list = s.docs.map(Product.fromDoc).toList();
+        list.sort((a, b) => _byName(a.name, b.name));
+        return list;
+      }));
+  static final _allPrices = _Shared<Map<String, Prices>>(
+      () => _prices.snapshots().map((s) => {for (final d in s.docs) d.id: Prices.fromAdminDoc(d.data())}));
+
+  /// Call when the signed-in user changes (admin and staff see different prices).
+  static void resetCache() {
+    _allCompanies.reset();
+    _allStores.reset();
+    _allProducts.reset();
+    _allPrices.reset();
   }
 
   /// Deletes many documents safely (Firestore batches are limited to 500 writes).
@@ -411,11 +487,7 @@ class Db {
 
   // ----- Companies -----
 
-  static Stream<List<Company>> watchCompanies() => _companies.snapshots().map((s) {
-        final list = s.docs.map(Company.fromDoc).toList();
-        list.sort((a, b) => _byName(a.name, b.name));
-        return list;
-      });
+  static Stream<List<Company>> watchCompanies() => _allCompanies.stream;
 
   static Stream<Company?> watchCompany(String id) =>
       _companies.doc(id).snapshots().map((d) => d.exists ? Company.fromDoc(d) : null);
@@ -481,13 +553,9 @@ class Db {
 
   /// Live list of stores, optionally only for one company.
   static Stream<List<Store>> watchStores({String? companyId}) {
-    Query<Map<String, dynamic>> q = _stores;
-    if (companyId != null) q = q.where('companyId', isEqualTo: companyId);
-    return q.snapshots().map((s) {
-      final list = s.docs.map(Store.fromDoc).toList();
-      list.sort((a, b) => _byName(a.name, b.name));
-      return list;
-    });
+    final all = _allStores.stream;
+    if (companyId == null) return all;
+    return all.map((list) => [for (final s in list) if (s.companyId == companyId) s]);
   }
 
   static Stream<Store?> watchStore(String id) =>
@@ -525,28 +593,18 @@ class Db {
   /// Live list of products, optionally only for one company or one store.
   /// For admins each product also carries its three prices.
   static Stream<List<Product>> watchProducts({String? companyId, String? storeId}) {
-    Query<Map<String, dynamic>> q = _products;
-    Query<Map<String, dynamic>> pq = _prices;
-    if (storeId != null) {
-      q = q.where('storeId', isEqualTo: storeId);
-      pq = pq.where('storeId', isEqualTo: storeId);
-    } else if (companyId != null) {
-      q = q.where('companyId', isEqualTo: companyId);
-      pq = pq.where('companyId', isEqualTo: companyId);
-    }
-    final products = q.snapshots().map((s) {
-      final list = s.docs.map(Product.fromDoc).toList();
-      list.sort((a, b) => _byName(a.name, b.name));
-      return list;
-    });
+    // All screens share one live list of products (and, for admins, one of prices);
+    // a store's or company's products are picked out of it here, without extra reads.
+    bool keep(Product p) =>
+        storeId != null ? p.storeId == storeId : (companyId == null || p.companyId == companyId);
+    final products = _allProducts.stream.map((list) => [for (final p in list) if (keep(p)) p]);
     if (!_isAdmin) {
       // Staff: retail price only.
       return products.map((list) => [for (final p in list) p.withPrices(p.prices.retailOnly)]);
     }
-    final adminPrices = pq.snapshots().map((s) => {for (final d in s.docs) d.id: Prices.fromAdminDoc(d.data())});
     return combineLatest2<List<Product>, Map<String, Prices>, List<Product>>(
       products,
-      adminPrices,
+      _allPrices.stream,
       (list, priceMap) => [for (final p in list) p.withPrices(p.prices.withAdmin(priceMap[p.id] ?? Prices.none))],
     );
   }
