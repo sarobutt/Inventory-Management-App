@@ -122,9 +122,10 @@ Future<List<DocLine>> docLines(PurchaseOrder o) async {
         final twin = l.sku.trim().isEmpty ? null : byBarcode[barcodeKey(l.sku)];
         final ownBatch = (own?['batchCode'] as String?) ?? '';
         final twinBatch = (twin?['batchCode'] as String?) ?? '';
+        final currentSku = ((own?['sku'] as String?) ?? '').trim();
         return DocLine(
           l.productName,
-          l.sku,
+          currentSku.isNotEmpty ? currentSku : l.sku, // the barcode as it is on the product now
           l.quantity,
           l.retailPrice ?? n(own?['retailPrice'] ?? own?['price']),
           l.wholesalePrice ?? n(prices[l.productId]?['wholesale']) ?? l.unitPrice,
@@ -140,16 +141,30 @@ Future<List<DocLine>> docLines(PurchaseOrder o) async {
 String _num(double? v) => v == null ? '' : v.toStringAsFixed(2);
 
 /// The barcode image for a code: EAN-13 / EAN-8 / UPC-A when valid, otherwise Code 128.
+/// True when [d] is a complete retail barcode whose last digit is the correct check digit.
+bool _validGtin(String d) {
+  if (!RegExp(r'^\d+$').hasMatch(d) || d.length < 8) return false;
+  var sum = 0;
+  for (var i = 0; i < d.length - 1; i++) {
+    final digit = d.codeUnitAt(d.length - 2 - i) - 48;
+    sum += i.isEven ? digit * 3 : digit;
+  }
+  return (10 - sum % 10) % 10 == d.codeUnitAt(d.length - 1) - 48;
+}
+
+/// The barcode exactly as saved on the product – never changed or extended.
+/// Standard retail barcodes (EAN-13, EAN-8, UPC-A with a correct check digit) are drawn
+/// in their own format; anything else is drawn as Code 128, which prints any text as it is.
 pw.Widget _barcode(String code) {
   final c = code.trim();
   if (c.isEmpty) return pw.Text('-', style: const pw.TextStyle(fontSize: 8));
   pw.Barcode type = pw.Barcode.code128();
-  for (final candidate in [pw.Barcode.ean13(), pw.Barcode.ean8(), pw.Barcode.upcA()]) {
-    if (candidate.isValid(c)) {
-      type = candidate;
-      break;
-    }
+  if (_validGtin(c)) {
+    if (c.length == 13) type = pw.Barcode.ean13();
+    if (c.length == 8) type = pw.Barcode.ean8();
+    if (c.length == 12) type = pw.Barcode.upcA();
   }
+  if (!type.isValid(c)) type = pw.Barcode.code128();
   if (!type.isValid(c)) return pw.Text(c, style: const pw.TextStyle(fontSize: 8));
   return pw.BarcodeWidget(
     barcode: type,
