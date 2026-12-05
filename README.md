@@ -179,14 +179,14 @@ In Xcode, go to **Runner → Signing & Capabilities**, choose your Apple ID as t
 
 ## Branding (Beauty Souq)
 
-The app is called **Beauty Souq**. Its logo is a souq (market) archway framing a lipstick, in plum, rose and gold. Source files are in [`branding/`](branding/).
+The app is called **Beauty Souq**. Its logo is the pink round "bs" mark with the Beauty Souq name. Source files are in [`branding/`](branding/) (`logo_original.jpg`, `logo_full.png`, `logo_round.png`, app icons).
 
 - **Inside the app** (sign-in screen, home screen, PDF headers, colours): this is already part of the code.
 - **Phone home-screen icon and name**: run this once on the Mac, from the project folder:
   ```bash
   ./scripts/apply_branding.sh
   ```
-  It installs the icon on Android (including the round "adaptive" style) and iOS, and renames the app to "Beauty Souq". Then rebuild the app.
+  It installs the icon on Android (including the round "adaptive" style), iOS and the website, and renames the app to "Beauty Souq". Then rebuild the app.
 
 ## Accounts and roles
 

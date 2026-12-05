@@ -63,7 +63,8 @@ def main() -> int:
             m["name"] = APP_NAME
             m["short_name"] = APP_NAME
             m["description"] = f"{APP_NAME} – stock and point of sale"
-            m["theme_color"] = m["background_color"] = "#5B1F52"
+            m["theme_color"] = "#D62360"
+            m["background_color"] = "#FFFFFF"
             manifest.write_text(json.dumps(m, indent=2) + "\n")
 
     print(f"Ready. Firebase project: {pid}")
