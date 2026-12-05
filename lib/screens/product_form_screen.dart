@@ -227,9 +227,10 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
       final reorderLevel = reorderText.isEmpty ? null : int.tryParse(reorderText);
       final description = _description.text.trim();
       final String productId;
+      var synced = 0;
       if (_isEdit) {
         productId = widget.product!.id;
-        await Db.updateProduct(
+        synced = await Db.updateProduct(
           widget.product!.id,
           companyId: widget.companyId,
           storeId: widget.storeId,
@@ -265,7 +266,14 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
       }
       if (mounted) {
         Navigator.pop(context);
-        showMessage(context, _isEdit ? 'Product updated' : 'Product added');
+        showMessage(
+          context,
+          !_isEdit
+              ? 'Product added'
+              : (synced > 0
+                  ? 'Product updated – also in $synced other storage unit${synced == 1 ? '' : 's'}'
+                  : 'Product updated'),
+        );
       }
     } catch (e) {
       if (mounted) {

@@ -198,6 +198,22 @@ class Product {
   final String? imageOwner;
   String get imageId => imageOwner ?? id;
 
+  Product withDetails({required String batchCode, required DateTime? expiryDate}) => Product(
+        id: id,
+        companyId: companyId,
+        storeId: storeId,
+        name: name,
+        sku: sku,
+        prices: prices,
+        quantity: quantity,
+        reorderLevel: reorderLevel,
+        description: description,
+        batchCode: batchCode,
+        expiryDate: expiryDate,
+        imageV: imageV,
+        imageOwner: imageOwner,
+      );
+
   Product withImage(String owner, int v) => Product(
         id: id,
         companyId: companyId,
@@ -507,7 +523,35 @@ class Db {
 
   /// Products with the same barcode are the same item in different storage units: give
   /// the ones without a photo the newest photo of any of them (no extra reads or writes).
-  static List<Product> _sharePhotos(List<Product> list) {
+  static List<Product> _sharePhotos(List<Product> list) => _shareDetails(_sharePhotosOnly(list));
+
+  /// Products still without an expiry date / batch code show those of the same product
+  /// (same barcode, same company) in another storage unit.
+  static List<Product> _shareDetails(List<Product> list) {
+    final expiry = <String, DateTime>{};
+    final batchCodes = <String, String>{};
+    for (final p in list) {
+      if (p.sku.trim().isEmpty) continue;
+      final k = '${p.companyId}|${barcodeKey(p.sku)}';
+      if (p.expiryDate != null) expiry.putIfAbsent(k, () => p.expiryDate!);
+      if (p.batchCode.isNotEmpty) batchCodes.putIfAbsent(k, () => p.batchCode);
+    }
+    if (expiry.isEmpty && batchCodes.isEmpty) return list;
+    return [
+      for (final p in list)
+        if (p.sku.trim().isNotEmpty &&
+            ((p.expiryDate == null && expiry.containsKey('${p.companyId}|${barcodeKey(p.sku)}')) ||
+                (p.batchCode.isEmpty && batchCodes.containsKey('${p.companyId}|${barcodeKey(p.sku)}'))))
+          p.withDetails(
+            batchCode: p.batchCode.isEmpty ? batchCodes['${p.companyId}|${barcodeKey(p.sku)}'] ?? '' : p.batchCode,
+            expiryDate: p.expiryDate ?? expiry['${p.companyId}|${barcodeKey(p.sku)}'],
+          )
+        else
+          p,
+    ];
+  }
+
+  static List<Product> _sharePhotosOnly(List<Product> list) {
     final best = <String, Product>{};
     for (final p in list) {
       final v = p.imageV;
@@ -762,7 +806,10 @@ class Db {
     return ref.id;
   }
 
-  static Future<void> updateProduct(
+  /// Saves a product. The same product in the company's other storage units (same barcode)
+  /// gets the same name, prices, description, batch code and expiry date – each keeps its own
+  /// stock. Returns how many other storage units were updated.
+  static Future<int> updateProduct(
     String id, {
     required String companyId,
     required String storeId,
@@ -791,6 +838,28 @@ class Db {
       'updatedAt': FieldValue.serverTimestamp(),
     });
     batch.set(_prices.doc(id), _priceDoc(prices, companyId, storeId));
+
+    // Same product (same barcode, same company) in other storage units.
+    var synced = 0;
+    final variants = barcodeVariants(sku);
+    if (variants.isNotEmpty) {
+      final twins = await _products.where('sku', whereIn: variants).limit(50).get();
+      for (final d in twins.docs) {
+        final data = d.data();
+        if (d.id == id || data['companyId'] != companyId) continue;
+        batch.update(d.reference, {
+          'name': name,
+          'retailPrice': prices.retail,
+          'description': description,
+          'batchCode': batchCode.trim(),
+          'expiryDate': expiryValue(expiryDate),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        batch.set(_prices.doc(d.id), _priceDoc(prices, companyId, (data['storeId'] as String?) ?? ''));
+        synced++;
+      }
+    }
+
     if (place != null) {
       batch.set(
         Audit.col.doc(),
@@ -808,7 +877,8 @@ class Db {
         ),
       );
     }
-    return batch.commit();
+    await batch.commit();
+    return synced;
   }
 
   /// Admin, once per app start: renames the old single 'price' field to 'retailPrice'.
