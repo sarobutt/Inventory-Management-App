@@ -546,6 +546,12 @@ class Pos {
       .snapshots()
       .map((s) => s.docs.map(Sale.fromDoc).toList());
 
+  /// The sale with this receipt number (e.g. scanned from a receipt), or null.
+  static Future<Sale?> findByNumber(String number) async {
+    final snap = await col.where('number', isEqualTo: number.trim()).limit(1).get();
+    return snap.docs.isEmpty ? null : Sale.fromDoc(snap.docs.first);
+  }
+
   static Stream<Sale?> watchOne(String id) =>
       col.doc(id).snapshots().map((d) => d.exists ? Sale.fromDoc(d) : null);
 }

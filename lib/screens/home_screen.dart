@@ -6,6 +6,7 @@ import '../pos.dart';
 import '../widgets.dart';
 import 'companies_screen.dart';
 import 'end_of_day_screen.dart';
+import 'find_document.dart';
 import 'pos_screen.dart';
 import 'profile_screen.dart';
 
@@ -66,6 +67,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   const BrandBadge(size: 44),
                   const SizedBox(width: 12),
                   const Expanded(child: BrandWordmark(fontSize: 24)),
+                  IconButton(
+                    tooltip: 'Scan a receipt or invoice',
+                    icon: const Icon(Icons.qr_code_scanner),
+                    onPressed: () => scanAndOpenDocument(context),
+                  ),
                   IconButton(
                     tooltip: 'My profile',
                     icon: CircleAvatar(radius: 18, child: Text(me?.initials ?? '?')),

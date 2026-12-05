@@ -9,6 +9,7 @@ import '../receipt.dart';
 import '../report.dart';
 import '../widgets.dart';
 import 'end_of_day_screen.dart';
+import 'find_document.dart';
 
 enum _Range { today, yesterday, week, month }
 
@@ -96,6 +97,11 @@ class _SalesScreenState extends State<SalesScreen> {
           appBar: AppBar(
             title: const Text('Sales & refunds'),
             actions: [
+              IconButton(
+                tooltip: 'Scan a receipt barcode',
+                icon: const Icon(Icons.qr_code_scanner),
+                onPressed: () => scanAndOpenDocument(context),
+              ),
               IconButton(
                 tooltip: 'End of day report',
                 icon: const Icon(Icons.summarize_outlined),

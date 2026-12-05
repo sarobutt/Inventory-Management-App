@@ -4,6 +4,7 @@ import '../auth.dart';
 import '../orders.dart';
 import '../report.dart';
 import '../widgets.dart';
+import 'find_document.dart';
 import 'order_form_screen.dart';
 
 /// Admin: list of purchase orders with filters and totals.
@@ -102,6 +103,11 @@ class _OrdersScreenState extends State<OrdersScreen> {
           appBar: AppBar(
             title: const Text('Purchase orders'),
             actions: [
+              IconButton(
+                tooltip: 'Scan an invoice / delivery note barcode',
+                icon: const Icon(Icons.qr_code_scanner),
+                onPressed: () => scanAndOpenDocument(context),
+              ),
               IconButton(
                 tooltip: 'Share or save list (PDF, PNG, Excel)',
                 icon: const Icon(Icons.ios_share),

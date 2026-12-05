@@ -89,9 +89,10 @@ Future<Uint8List> buildReceiptPdf(Sale s) async {
         child: pw.BarcodeWidget(
           barcode: pw.Barcode.code128(),
           data: s.number,
-          width: 150,
-          height: 30,
-          drawText: false,
+          width: 160,
+          height: 34,
+          drawText: true, // receipt number under the bars; scan it in the app to find this sale
+          textStyle: const pw.TextStyle(fontSize: 7),
         ),
       ),
     ]),

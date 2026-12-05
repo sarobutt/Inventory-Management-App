@@ -307,6 +307,15 @@ Future<Uint8List> buildOrderDocPdf(PurchaseOrder o, OrderDocType type, {DateTime
               style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold, letterSpacing: 1)),
           pw.Text('No. ${o.number}', style: const pw.TextStyle(fontSize: 10)),
           pw.Text('Date: ${formatDate(when)}', style: const pw.TextStyle(fontSize: 10)),
+          pw.SizedBox(height: 3),
+          // Scan this in the app (Orders → scan) to open the order and print it again.
+          pw.BarcodeWidget(
+            barcode: pw.Barcode.code128(),
+            data: o.number,
+            width: 120,
+            height: 22,
+            drawText: false,
+          ),
         ]),
       ]),
       pw.SizedBox(height: 6),

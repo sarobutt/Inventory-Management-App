@@ -284,6 +284,12 @@ class Orders {
 
   static String newId() => _col.doc().id;
 
+  /// The order with this number (e.g. scanned from an invoice), or null.
+  static Future<PurchaseOrder?> findByNumber(String number) async {
+    final snap = await _col.where('number', isEqualTo: number.trim()).limit(1).get();
+    return snap.docs.isEmpty ? null : PurchaseOrder.fromDoc(snap.docs.first);
+  }
+
   /// e.g. PO-261030-4821
   static String newNumber() {
     final n = DateTime.now();

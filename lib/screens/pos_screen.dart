@@ -9,6 +9,7 @@ import '../pos.dart';
 import '../product_photo.dart';
 import '../receipt.dart';
 import '../widgets.dart';
+import 'find_document.dart';
 import 'sales_screen.dart';
 import 'scanner_screen.dart';
 
@@ -120,6 +121,15 @@ class _PosScreenState extends State<PosScreen> {
   void _submitSearch(List<Product> hits, {required bool isAdmin}) {
     final text = _searchCtrl.text.trim();
     if (text.isEmpty) return;
+    // A receipt's barcode scanned at the till: open that sale (reprint / refund).
+    if (looksLikeReceiptNumber(text)) {
+      setState(() {
+        _searchCtrl.clear();
+        _q = '';
+      });
+      openDocumentByNumber(context, text);
+      return;
+    }
     if (hits.length == 1) {
       _add(hits.first, isAdmin: isAdmin);
       return;
@@ -138,6 +148,10 @@ class _PosScreenState extends State<PosScreen> {
     final code = await Navigator.push<String>(context, MaterialPageRoute(builder: (_) => const ScannerScreen()));
     if (code == null || !mounted) {
       _readyForNext();
+      return;
+    }
+    if (looksLikeReceiptNumber(code)) {
+      await openDocumentByNumber(context, code); // a receipt: open the sale
       return;
     }
     final matches = _sellable.where((p) => sameBarcode(p.sku, code)).toList();
