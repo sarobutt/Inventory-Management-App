@@ -297,8 +297,9 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
   }
 
   /// Purchase order or delivery note: print, share, or save as PDF / PNG / Excel.
-  Future<void> _documents() async {
-    final type = await showModalBottomSheet<OrderDocType>(
+  Future<void> _documents({OrderDocType? preset}) async {
+    final type = preset ??
+        await showModalBottomSheet<OrderDocType>(
       context: context,
       useSafeArea: true,
       builder: (ctx) => SafeArea(
@@ -312,6 +313,12 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
             title: const Text('Delivery note'),
             subtitle: const Text('Wholesale unit price, batch code, expiry · no storage units'),
             onTap: () => Navigator.pop(ctx, OrderDocType.deliveryNote),
+          ),
+          ListTile(
+            leading: const Icon(Icons.request_quote_outlined),
+            title: const Text('Invoice'),
+            subtitle: const Text('Same items and prices as the delivery note, with amount due'),
+            onTap: () => Navigator.pop(ctx, OrderDocType.invoice),
           ),
           ListTile(
             leading: const Icon(Icons.receipt_long_outlined),
@@ -351,7 +358,7 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
         for (var i = 0; i < _lines.length; i++)
           _lines[i].withDocPrices(
             poPrice: type == OrderDocType.purchaseOrder ? typed(i) : _lines[i].poPrice,
-            dnPrice: type == OrderDocType.deliveryNote ? typed(i) : _lines[i].dnPrice,
+            dnPrice: type != OrderDocType.purchaseOrder ? typed(i) : _lines[i].dnPrice, // shared by delivery note & invoice
           ),
       ];
     });
@@ -380,6 +387,22 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
       pdf: () => buildOrderDocPdf(o, type, date: date),
       xlsx: () => buildOrderDocXlsx(o, type, date: date),
     );
+    // After a delivery note, offer the matching invoice straight away.
+    if (type == OrderDocType.deliveryNote && mounted) {
+      final makeInvoice = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          icon: const Icon(Icons.request_quote_outlined, size: 40),
+          title: const Text('Make an invoice too?'),
+          content: Text('An invoice for order ${o.number} with the same items and prices as this delivery note.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Not now')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Make invoice')),
+          ],
+        ),
+      );
+      if (makeInvoice == true && mounted) await _documents(preset: OrderDocType.invoice);
+    }
   }
 
   // ---------------- UI ----------------

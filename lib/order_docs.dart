@@ -19,7 +19,7 @@ import 'orders.dart';
 //  Both have the Beauty Souq logo and name, and a barcode image per item.
 // =====================================================================
 
-enum OrderDocType { purchaseOrder, deliveryNote }
+enum OrderDocType { purchaseOrder, deliveryNote, invoice }
 
 /// Company details printed at the top of every purchase order / delivery note.
 const companyLegalName = 'Beauty Souq Trading';
@@ -33,6 +33,7 @@ const companyDetails = [
 String orderDocTitle(OrderDocType t) => switch (t) {
       OrderDocType.purchaseOrder => 'Purchase Order',
       OrderDocType.deliveryNote => 'Delivery Note',
+      OrderDocType.invoice => 'Invoice',
     };
 
 /// What a printout shows for one order line.
@@ -190,7 +191,10 @@ Future<Uint8List> buildOrderDocPdf(PurchaseOrder o, OrderDocType type, {DateTime
 
   final plum = PdfColor.fromHex('#5B1F52');
   final title = orderDocTitle(type);
-  final isDn = type == OrderDocType.deliveryNote;
+  // Delivery notes and invoices show batch code + expiry and the same (wholesale) prices.
+  final isDn = type != OrderDocType.purchaseOrder;
+  final isDelivery = type == OrderDocType.deliveryNote;
+  final isInvoice = type == OrderDocType.invoice;
   final logo = pw.MemoryImage(brandLogoPng);
   final when = date ?? o.createdAt ?? DateTime.now();
 
@@ -315,7 +319,7 @@ Future<Uint8List> buildOrderDocPdf(PurchaseOrder o, OrderDocType type, {DateTime
           style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600)),
     ]),
     build: (ctx) => [
-      pw.Text(isDn ? 'Deliver to' : 'Customer',
+      pw.Text(isInvoice ? 'Bill to' : (isDelivery ? 'Deliver to' : 'Customer'),
           style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold, color: plum)),
       pw.SizedBox(height: 3),
       pw.Text(o.customerName, style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold)),
@@ -338,7 +342,37 @@ Future<Uint8List> buildOrderDocPdf(PurchaseOrder o, OrderDocType type, {DateTime
         pw.SizedBox(height: 12),
         info('Notes', o.notes),
       ],
-      if (isDn) ...[
+      if (isInvoice) ...[
+        pw.SizedBox(height: 14),
+        pw.Row(mainAxisAlignment: pw.MainAxisAlignment.end, children: [
+          pw.Container(
+            width: 230,
+            padding: const pw.EdgeInsets.all(10),
+            decoration: pw.BoxDecoration(border: pw.Border.all(color: plum, width: 1)),
+            child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.stretch, children: [
+              pw.Row(children: [
+                pw.Expanded(child: pw.Text('Invoice total', style: const pw.TextStyle(fontSize: 10))),
+                pw.Text('QAR ${total.toStringAsFixed(2)}', style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold)),
+              ]),
+              pw.SizedBox(height: 4),
+              pw.Row(children: [
+                pw.Expanded(child: pw.Text('Payment status', style: const pw.TextStyle(fontSize: 10))),
+                pw.Text(paymentStatusLabel(o.payment), style: const pw.TextStyle(fontSize: 10)),
+              ]),
+              pw.Divider(color: PdfColors.grey400, thickness: 0.5),
+              pw.Row(children: [
+                pw.Expanded(
+                    child: pw.Text('Amount due', style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold))),
+                pw.Text('QAR ${(o.payment == PaymentStatus.paid ? 0 : total).toStringAsFixed(2)}',
+                    style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold, color: plum)),
+              ]),
+            ]),
+          ),
+        ]),
+        pw.SizedBox(height: 16),
+        pw.Text('Thank you for your business.', style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey700)),
+      ],
+      if (isDelivery) ...[
         pw.SizedBox(height: 40),
         pw.Row(children: [
           for (final label in ['Delivered by', 'Received by (name)', 'Signature & date']) ...[
@@ -361,7 +395,7 @@ Future<Uint8List> buildOrderDocPdf(PurchaseOrder o, OrderDocType type, {DateTime
 /// The same document as a spreadsheet.
 Future<Uint8List> buildOrderDocXlsx(PurchaseOrder o, OrderDocType type, {DateTime? date}) async {
   final lines = await docLines(o);
-  final isDn = type == OrderDocType.deliveryNote;
+  final isDn = type != OrderDocType.purchaseOrder; // delivery note or invoice
   final when = date ?? o.createdAt ?? DateTime.now();
   final head = [
     'Product',
