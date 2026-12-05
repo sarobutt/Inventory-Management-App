@@ -53,7 +53,7 @@ Future<Uint8List> buildReceiptPdf(Sale s) async {
       pw.Divider(thickness: 0.5),
       for (final l in s.lines) ...[
         pw.Text(l.name, style: const pw.TextStyle(fontSize: 9)),
-        row('  ${l.qty} x ${m(l.unitPrice)}', m(l.total)),
+        row('  ${l.qty} x ${m(l.unitPrice)}${l.originalPrice != null ? '  (was ${m(l.originalPrice!)})' : ''}', m(l.total)),
         if (l.refundedQty > 0) row('  refunded ${l.refundedQty}', '-${m(s.paidUnitPrice(l) * l.refundedQty)}', style: small),
         pw.SizedBox(height: 2),
       ],

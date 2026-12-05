@@ -54,8 +54,11 @@ class CartLine {
   final String companyName;
   int qty;
   double unitPrice;
-  CartLine(this.product, {required this.storeName, required this.companyName, this.qty = 1, required this.unitPrice});
+  final double originalPrice; // the product's price when added (to show a price change)
+  CartLine(this.product, {required this.storeName, required this.companyName, this.qty = 1, required this.unitPrice})
+      : originalPrice = unitPrice;
   double get total => unitPrice * qty;
+  bool get priceChanged => (unitPrice - originalPrice).abs() > 0.004;
 }
 
 class SaleLine {
@@ -70,6 +73,9 @@ class SaleLine {
   final double unitPrice;
   final int refundedQty;
 
+  /// The normal price when it was changed at the till (null = not changed).
+  final double? originalPrice;
+
   const SaleLine({
     required this.productId,
     required this.name,
@@ -81,6 +87,7 @@ class SaleLine {
     required this.qty,
     required this.unitPrice,
     this.refundedQty = 0,
+    this.originalPrice,
   });
 
   double get total => unitPrice * qty;
@@ -97,6 +104,7 @@ class SaleLine {
         'qty': qty,
         'unitPrice': unitPrice,
         'refundedQty': refundedQty,
+        if (originalPrice != null) 'originalPrice': originalPrice,
       };
 
   factory SaleLine.fromMap(Map<String, dynamic> d) => SaleLine(
@@ -110,6 +118,7 @@ class SaleLine {
         qty: (d['qty'] as num?)?.toInt() ?? 0,
         unitPrice: (d['unitPrice'] as num?)?.toDouble() ?? 0,
         refundedQty: (d['refundedQty'] as num?)?.toInt() ?? 0,
+        originalPrice: (d['originalPrice'] as num?)?.toDouble(),
       );
 
   SaleLine withRefunded(int refunded) => SaleLine(
@@ -123,6 +132,7 @@ class SaleLine {
         qty: qty,
         unitPrice: unitPrice,
         refundedQty: refunded,
+        originalPrice: originalPrice,
       );
 }
 
@@ -384,6 +394,7 @@ class Pos {
               companyName: l.companyName,
               qty: l.qty,
               unitPrice: l.unitPrice,
+              originalPrice: l.priceChanged ? l.originalPrice : null,
             ).toMap(),
         ],
         'subtotal': subtotal,

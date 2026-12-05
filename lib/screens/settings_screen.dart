@@ -15,6 +15,7 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   final _level = TextEditingController();
   bool _forAll = false;
+  bool _staffPrice = true;
   bool _loaded = false;
   bool _saving = false;
 
@@ -26,6 +27,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       setState(() {
         _level.text = '${AppSettings.reorderLevel}';
         _forAll = AppSettings.reorderForAll;
+        _staffPrice = AppSettings.staffCanChangePrice;
         _loaded = true;
       });
     });
@@ -45,7 +47,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     setState(() => _saving = true);
     try {
-      await Db.saveSettings(reorderLevel: level, reorderForAll: _forAll);
+      await Db.saveSettings(reorderLevel: level, reorderForAll: _forAll, staffCanChangePrice: _staffPrice);
       if (mounted) {
         showMessage(context, 'Settings saved');
         Navigator.pop(context);
@@ -93,6 +95,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       : 'Used for products without their own reorder level; products that have one keep it.'),
                   value: _forAll,
                   onChanged: (v) => setState(() => _forAll = v),
+                ),
+                const SizedBox(height: 12),
+                const SectionTitle('Point of sale'),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Staff can change prices at the till'),
+                  subtitle: Text(_staffPrice
+                      ? 'Staff can give a customer a lower (or different) price. The original price is kept on the receipt and sale.'
+                      : 'Only admins can change prices at the till.'),
+                  value: _staffPrice,
+                  onChanged: (v) => setState(() => _staffPrice = v),
                 ),
                 const SizedBox(height: 20),
                 FilledButton.icon(

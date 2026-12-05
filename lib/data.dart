@@ -161,9 +161,13 @@ class AppSettings {
   /// True: use [reorderLevel] for every product, ignoring each product's own level.
   static bool reorderForAll = false;
 
+  /// Staff may change an item's price at the till (admins always can).
+  static bool staffCanChangePrice = true;
+
   static void apply(Map<String, dynamic>? d) {
     reorderLevel = (d?['reorderLevel'] as num?)?.toInt() ?? defaultReorderLevel;
     reorderForAll = d?['reorderForAll'] == true;
+    staffCanChangePrice = d?['staffCanChangePrice'] != false;
   }
 }
 
@@ -587,10 +591,15 @@ class Db {
   /// Shop-wide settings (reorder level …); also keeps [AppSettings] up to date.
   static Stream<Map<String, dynamic>> watchSettings() => _settings.stream;
 
-  static Future<void> saveSettings({required int reorderLevel, required bool reorderForAll}) =>
+  static Future<void> saveSettings({
+    required int reorderLevel,
+    required bool reorderForAll,
+    required bool staffCanChangePrice,
+  }) =>
       _fs.collection('settings').doc('app').set({
         'reorderLevel': reorderLevel,
         'reorderForAll': reorderForAll,
+        'staffCanChangePrice': staffCanChangePrice,
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
   static final _allPrices = _Shared<Map<String, Prices>>(

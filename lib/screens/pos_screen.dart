@@ -154,6 +154,7 @@ class _PosScreenState extends State<PosScreen> {
     final qtyCtrl = TextEditingController(text: '${l.qty}');
     final priceCtrl = TextEditingController(text: l.unitPrice.toStringAsFixed(2));
     final stock = _stockOf(l.product);
+    final canPrice = isAdmin || AppSettings.staffCanChangePrice;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -165,14 +166,23 @@ class _PosScreenState extends State<PosScreen> {
             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
             decoration: InputDecoration(labelText: 'Quantity', helperText: '$stock in stock'),
           ),
-          if (isAdmin) ...[
+          if (canPrice) ...[
             const SizedBox(height: 12),
             TextField(
               controller: priceCtrl,
+              autofocus: true,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(labelText: 'Unit price (QAR)', helperText: 'Admins can change the price'),
+              decoration: InputDecoration(
+                labelText: 'Price for this customer (QAR, each)',
+                helperText: 'Normal price ${money(l.originalPrice)}',
+                prefixText: 'QAR ',
+              ),
             ),
-          ],
+          ] else
+            const Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: Text('Only an admin can change the price.'),
+            ),
         ]),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -184,7 +194,7 @@ class _PosScreenState extends State<PosScreen> {
     final priceText = priceCtrl.text;
     if (ok != true || !mounted) return;
     final q = int.tryParse(qtyText.trim()) ?? l.qty;
-    final price = isAdmin ? (parseMoney(priceText) ?? l.unitPrice) : l.unitPrice;
+    final price = canPrice ? (parseMoney(priceText) ?? l.unitPrice) : l.unitPrice;
     if (q > stock) {
       showMessage(context, 'Only $stock of "${l.product.name}" in stock.');
       return;
@@ -376,8 +386,28 @@ class _PosScreenState extends State<PosScreen> {
                               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                                 Text(l.product.name, maxLines: 2, overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(fontWeight: FontWeight.w600)),
-                                Text('${money(l.unitPrice)} each · ${money(l.total)}',
-                                    style: TextStyle(color: scheme.onSurfaceVariant)),
+                                Row(children: [
+                                  if (l.priceChanged) ...[
+                                    Text(money(l.originalPrice),
+                                        style: TextStyle(
+                                          color: scheme.onSurfaceVariant,
+                                          decoration: TextDecoration.lineThrough,
+                                        )),
+                                    const SizedBox(width: 6),
+                                  ],
+                                  Flexible(
+                                    child: Text('${money(l.unitPrice)} each · ${money(l.total)}',
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: l.priceChanged ? scheme.primary : scheme.onSurfaceVariant,
+                                          fontWeight: l.priceChanged ? FontWeight.w600 : null,
+                                        )),
+                                  ),
+                                  if (isAdmin || AppSettings.staffCanChangePrice) ...[
+                                    const SizedBox(width: 4),
+                                    Icon(Icons.edit_outlined, size: 14, color: scheme.onSurfaceVariant),
+                                  ],
+                                ]),
                               ]),
                             ),
                           ),

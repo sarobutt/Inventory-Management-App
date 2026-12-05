@@ -313,7 +313,7 @@ class SaleDetailScreen extends StatelessWidget {
                     title: Text(l.name),
                     subtitle: Text([
                       [l.companyName, l.storeName].where((x) => x.isNotEmpty).join(' · '),
-                      '${l.qty} × ${money(l.unitPrice)}',
+                      '${l.qty} × ${money(l.unitPrice)}${l.originalPrice != null ? ' (price changed, normally ${money(l.originalPrice!)})' : ''}',
                       if (l.refundedQty > 0) '${l.refundedQty} refunded',
                     ].where((x) => x.isNotEmpty).join('\n')),
                     isThreeLine: true,
