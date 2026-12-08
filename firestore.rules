@@ -159,7 +159,8 @@ service cloud.firestore {
                     && request.resource.data.refundedTotal == 0
                     && request.resource.data.createdAt == request.time;
       allow update: if isAdmin();
-      allow delete: if false;
+      // Only the System check's own test sales can be deleted; real sales never.
+      allow delete: if isAdmin() && resource.data.test == true;
     }
 
     // ---------- purchase orders (external customers) ----------

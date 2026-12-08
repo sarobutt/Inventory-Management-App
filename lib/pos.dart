@@ -32,10 +32,10 @@ import 'data.dart';
 //  Staff can sell; only admins can refund.
 // =====================================================================
 
-enum PayMethod { cash, card, credit, split, other }
+enum PayMethod { cash, card, credit, split, reserved, other }
 
 /// The ways the till offers (other is only kept for older sales).
-const tillPayMethods = [PayMethod.cash, PayMethod.card, PayMethod.credit, PayMethod.split];
+const tillPayMethods = [PayMethod.cash, PayMethod.card, PayMethod.credit, PayMethod.split, PayMethod.reserved];
 
 PayMethod payMethodFrom(String? s) => PayMethod.values.firstWhere((m) => m.name == s, orElse: () => PayMethod.cash);
 
@@ -44,6 +44,7 @@ String payMethodLabel(PayMethod m) => switch (m) {
       PayMethod.card => 'Card',
       PayMethod.credit => 'Credit',
       PayMethod.split => 'Card + cash',
+      PayMethod.reserved => 'Reserved',
       PayMethod.other => 'Other',
     };
 
@@ -188,6 +189,13 @@ class Sale {
   /// What one unit of a line actually cost the customer (after the sale's discount).
   double paidUnitPrice(SaleLine l) => l.unitPrice * (1 - discountPercent / 100);
 
+  /// Reserved: stock is held for the customer and leaves the Display Unit, but no money
+  /// is taken (not counted in takings). Returning it (refund) puts the stock back.
+  bool get isReserved => method == PayMethod.reserved;
+
+  /// Money this sale brings in (0 for reserved stock), after refunds.
+  double get takings => isReserved ? 0 : net;
+
   /// Amount the customer still owes (credit sales), after refunds.
   double get creditDue => method == PayMethod.credit ? net : 0;
 
@@ -266,8 +274,22 @@ class Sale {
 /// Display Stores are the shop floor: the till sells from them (any store whose name contains "display").
 bool isDisplayStore(String name) => name.toLowerCase().contains('display');
 
+/// One product's stock change from a sale, checked against the server afterwards.
+class StockMove {
+  final String product;
+  final String store;
+  final int before;
+  final int expected;
+  final int? actual; // read back from the server after the sale (null = couldn't check)
+  const StockMove(this.product, this.store, this.before, this.expected, this.actual);
+  bool get ok => actual == null || actual == expected;
+}
+
 class Pos {
   Pos._();
+
+  /// Stock changes of the last sale on this device (shown on the "Sale complete" screen).
+  static List<StockMove> lastStockMoves = const [];
 
   static FirebaseFirestore get _fs => FirebaseFirestore.instance;
   static CollectionReference<Map<String, dynamic>> get col => _fs.collection('sales');
@@ -304,6 +326,7 @@ class Pos {
     String deliveryAddress = '',
     double deliveryCharge = 0,
     String note = '',
+    bool test = false, // made by the System check (deleted afterwards)
   }) async {
     if (deliveryCharge < 0) throw StateError('The delivery charge can\'t be negative.');
     final charge = delivery ? double.parse(deliveryCharge.toStringAsFixed(2)) : 0.0;
@@ -313,8 +336,10 @@ class Pos {
         (customerName.trim().isEmpty || customerPhone.trim().isEmpty || deliveryAddress.trim().isEmpty)) {
       throw StateError('For a delivery, enter the customer or company name, phone number and address.');
     }
-    if (method == PayMethod.credit && (customerName.trim().isEmpty || customerPhone.trim().isEmpty)) {
-      throw StateError('For a credit sale, enter the customer or company name and phone number.');
+    if ((method == PayMethod.credit || method == PayMethod.reserved) &&
+        (customerName.trim().isEmpty || customerPhone.trim().isEmpty)) {
+      throw StateError('For ${method == PayMethod.reserved ? 'reserved stock' : 'a credit sale'}, '
+          'enter the customer or company name and phone number.');
     }
     final me = currentUser.value;
     if (me == null) throw StateError('Please sign in again.');
@@ -348,6 +373,7 @@ class Pos {
         cardAmount = 0;
         cashAmount = total;
       case PayMethod.credit:
+      case PayMethod.reserved:
       case PayMethod.other:
         cardAmount = 0;
         cashAmount = 0;
@@ -356,6 +382,7 @@ class Pos {
     final change = takesCash && received != null ? received - cashAmount : null;
     if (change != null && change < -0.001) throw StateError('Cash received is less than the cash to pay.');
 
+    var beforeQty = <int>[];
     await _fs.runTransaction((tx) async {
       // 1. Read the live stock of every product (reads must come first).
       final snaps = <DocumentSnapshot<Map<String, dynamic>>>[];
@@ -375,6 +402,7 @@ class Pos {
         }
         before.add(qty);
       }
+      beforeQty = before;
 
       // 2. Save the sale, take the stock off and record it in the audit.
       tx.set(saleRef, {
@@ -404,12 +432,14 @@ class Pos {
         'total': total,
         'units': cart.fold<int>(0, (a, l) => a + l.qty),
         'fulfilment': delivery ? 'delivery' : 'store',
+        if (test) 'test': true,
         if (delivery) 'deliveryAddress': deliveryAddress.trim(),
         if (delivery) 'deliveryCharge': charge,
         'method': method.name,
         'cardAmount': cardAmount,
         'cashAmount': cashAmount,
         if (method == PayMethod.credit) 'creditDue': total,
+        if (method == PayMethod.reserved) 'reservedValue': total,
         'customerName': customerName.trim(),
         'customerPhone': customerPhone.trim(),
         if (received != null && takesCash) 'received': received,
@@ -444,6 +474,22 @@ class Pos {
         );
       }
     });
+
+    // 3. Double-check on the server that the stock really went down.
+    final moves = <StockMove>[];
+    for (var i = 0; i < cart.length; i++) {
+      final l = cart[i];
+      int? actual;
+      try {
+        final p = await _products.doc(l.product.id).get(const GetOptions(source: Source.server));
+        actual = (p.data()?['quantity'] as num?)?.toInt();
+      } catch (_) {
+        actual = null; // offline: can't check now
+      }
+      final before = i < beforeQty.length ? beforeQty[i] : l.product.quantity;
+      moves.add(StockMove(l.product.name, l.storeName, before, before - l.qty, actual));
+    }
+    lastStockMoves = moves;
 
     final snap = await saleRef.get();
     return Sale.fromDoc(snap);

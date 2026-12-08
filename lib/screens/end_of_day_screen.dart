@@ -37,6 +37,9 @@ class _DayReport {
   final double credit;
   final int deliveries;
   final double deliveryCharges;
+  final int reservedCount;
+  final int reservedUnits;
+  final double reservedValue;
   // Refunds paid out on the day (also for older sales).
   final double refundCash;
   final double refundCard;
@@ -57,6 +60,9 @@ class _DayReport {
     required this.credit,
     required this.deliveries,
     required this.deliveryCharges,
+    required this.reservedCount,
+    required this.reservedUnits,
+    required this.reservedValue,
     required this.refundCash,
     required this.refundCard,
     required this.refundCredit,
@@ -87,7 +93,16 @@ Future<_DayReport> _build(DateTime day) async {
   var gross = 0.0, discounts = 0.0, total = 0.0, cash = 0.0, card = 0.0, credit = 0.0;
   var deliveries = 0;
   var deliveryCharges = 0.0;
+  var reservedCount = 0, reservedUnits = 0;
+  var reservedValue = 0.0;
   for (final s in sales) {
+    if (s.isReserved) {
+      // Held stock, no money: listed separately, not in sales or takings.
+      reservedCount++;
+      reservedUnits += s.lines.fold<int>(0, (a, l) => a + l.refundable);
+      reservedValue += s.net;
+      continue;
+    }
     deliveryCharges += s.deliveryCharge;
     units += s.units;
     gross += s.subtotal;
@@ -110,6 +125,7 @@ Future<_DayReport> _build(DateTime day) async {
   var rCash = 0.0, rCard = 0.0, rCredit = 0.0;
   var rCount = 0;
   for (final s in all) {
+    if (s.isReserved) continue; // returned reserved stock moves no money
     for (final r in s.refunds) {
       if (r.at == null || !_sameDay(r.at!, start)) continue;
       rCount++;
@@ -118,6 +134,8 @@ Future<_DayReport> _build(DateTime day) async {
           rCard += r.total;
         case PayMethod.credit:
           rCredit += r.total;
+        case PayMethod.reserved:
+          break; // returned reserved stock: no money moves
         case PayMethod.cash:
         case PayMethod.split:
         case PayMethod.other:
@@ -135,7 +153,7 @@ Future<_DayReport> _build(DateTime day) async {
     day: start,
     sales: sales,
     items: list,
-    salesCount: sales.length,
+    salesCount: sales.length - reservedCount,
     units: units,
     gross: gross,
     discounts: discounts,
@@ -145,6 +163,9 @@ Future<_DayReport> _build(DateTime day) async {
     credit: credit,
     deliveries: deliveries,
     deliveryCharges: deliveryCharges,
+    reservedCount: reservedCount,
+    reservedUnits: reservedUnits,
+    reservedValue: reservedValue,
     refundCash: rCash,
     refundCard: rCard,
     refundCredit: rCredit,
@@ -205,6 +226,7 @@ class _EndOfDayScreenState extends State<EndOfDayScreen> {
         if (r.refundCard > 0) ('  Card refunds', '−${money(r.refundCard)}'),
         if (r.refundCredit > 0) ('  Credit refunds', '−${money(r.refundCredit)}'),
         ('Net sales', money(r.net)),
+        if (r.reservedCount > 0) ('Reserved (no money taken)', '${r.reservedCount} · ${r.reservedUnits} items · ${money(r.reservedValue)}'),
         ('Cash in drawer (expected)', money(r.cashInDrawer)),
       ];
 

@@ -539,7 +539,8 @@ class _PaymentSheetState extends State<_PaymentSheet> {
       showMessage(context, 'For a delivery, enter the customer\'s name, phone number and address.');
       return;
     }
-    if (_method == PayMethod.credit && (_name.text.trim().isEmpty || _phone.text.trim().isEmpty)) {
+    if ((_method == PayMethod.credit || _method == PayMethod.reserved) &&
+        (_name.text.trim().isEmpty || _phone.text.trim().isEmpty)) {
       showMessage(context, 'For a credit sale, enter the customer\'s name and phone number.');
       return;
     }
@@ -594,8 +595,10 @@ class _PaymentSheetState extends State<_PaymentSheet> {
             for (final step in [10, 50, 100, 500]) ((cash / step).ceil() * step).toDouble(),
           }.where((v) => v >= cash).toList()
           ..sort());
-    final needCustomer = _method == PayMethod.credit || _delivery;
-    final needWhy = _delivery ? 'Needed for delivery' : 'Needed for credit';
+    final needCustomer = _method == PayMethod.credit || _method == PayMethod.reserved || _delivery;
+    final needWhy = _delivery
+        ? 'Needed for delivery'
+        : (_method == PayMethod.reserved ? 'Needed for reserved stock' : 'Needed for credit');
 
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
@@ -771,6 +774,7 @@ class _PaymentSheetState extends State<_PaymentSheet> {
                   PayMethod.card => Icons.credit_card,
                   PayMethod.credit => Icons.schedule,
                   PayMethod.split => Icons.call_split,
+                  PayMethod.reserved => Icons.bookmark_added_outlined,
                   PayMethod.other => Icons.more_horiz,
                 }, size: 18),
                 label: Text(payMethodLabel(m)),
@@ -827,6 +831,12 @@ class _PaymentSheetState extends State<_PaymentSheet> {
               'The customer pays later. ${money(total)} is recorded as owed by this customer.',
               textAlign: TextAlign.center,
             ),
+          if (_method == PayMethod.reserved)
+            Text(
+              'The stock is held for this customer and taken off the Display Unit. No money is taken '
+              '(${money(total)} worth reserved). Return it later from Sales & refunds to put the stock back.',
+              textAlign: TextAlign.center,
+            ),
           const SizedBox(height: 12),
           TextField(controller: _note, decoration: const InputDecoration(labelText: 'Note (optional)')),
           const SizedBox(height: 20),
@@ -851,8 +861,27 @@ Future<void> showReceiptActions(BuildContext context, Sale sale, {String title =
     builder: (ctx) => AlertDialog(
       icon: const Icon(Icons.check_circle, size: 48),
       title: Text(title),
-      content: Text('${sale.number}\n${money(sale.total)} · ${payMethodLabel(sale.method)}'
-          '${sale.change != null && sale.change! > 0 ? '\nChange ${money(sale.change!)}' : ''}'),
+      content: SingleChildScrollView(
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('${sale.number}\n${money(sale.total)} · ${payMethodLabel(sale.method)}'
+              '${sale.change != null && sale.change! > 0 ? '\nChange ${money(sale.change!)}' : ''}'),
+          if (Pos.lastStockMoves.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            const Text('Stock', style: TextStyle(fontWeight: FontWeight.w600)),
+            for (final m in Pos.lastStockMoves)
+              Text(
+                m.ok
+                    ? '${m.product} – ${m.store}: ${m.before} → ${m.actual ?? m.expected}'
+                    : '⚠ ${m.product} – ${m.store}: should be ${m.expected}, database shows ${m.actual}',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: m.ok ? null : Theme.of(ctx).colorScheme.error,
+                  fontWeight: m.ok ? null : FontWeight.w700,
+                ),
+              ),
+          ],
+        ]),
+      ),
       actions: [
         TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('New sale')),
         FilledButton.icon(

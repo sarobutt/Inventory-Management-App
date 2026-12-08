@@ -78,16 +78,6 @@ Future<List<DocLine>> docLines(PurchaseOrder o) async {
     }
   }
 
-  // 2. Wholesale prices, only for older lines that didn't save one.
-  final prices = <String, Map<String, dynamic>>{};
-  for (final l in o.lines) {
-    if (l.wholesalePrice != null || l.productId.isEmpty || prices.containsKey(l.productId)) continue;
-    try {
-      final pr = await fs.collection('productPrices').doc(l.productId).get();
-      if (pr.exists) prices[l.productId] = pr.data() ?? const {};
-    } catch (_) {}
-  }
-
   // 3. Still no batch/expiry? Look at the same product (same barcode) in other storage units.
   final byBarcode = <String, Map<String, dynamic>>{};
   for (final l in o.lines) {
@@ -129,7 +119,9 @@ Future<List<DocLine>> docLines(PurchaseOrder o) async {
           currentSku.isNotEmpty ? currentSku : l.sku, // the barcode as it is on the product now
           l.quantity,
           l.retailPrice ?? n(own?['retailPrice'] ?? own?['price']),
-          l.wholesalePrice ?? n(prices[l.productId]?['wholesale']) ?? l.unitPrice,
+          // Delivery note / invoice price = the order's own unit price (starts as the wholesale
+          // price and can be changed on the order), unless a different price was typed for the note.
+          l.unitPrice,
           ownBatch.isNotEmpty ? ownBatch : (l.batchCode.isNotEmpty ? l.batchCode : twinBatch),
           date(own?['expiryDate']) ?? l.expiryDate ?? date(twin?['expiryDate']),
           poPrice: l.poPrice,

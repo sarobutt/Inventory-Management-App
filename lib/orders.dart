@@ -442,6 +442,88 @@ class Orders {
     });
   }
 
+  /// Saves a COMPLETED order whose products were changed (added, removed, replaced, other
+  /// quantities or prices). Stock is adjusted by the difference only: more units are taken
+  /// from their storage unit (refused if there aren't enough), fewer units go back.
+  /// Everything happens at once and is recorded in the stock audit.
+  static Future<void> saveCompleted(PurchaseOrder o) async {
+    if (o.lines.isEmpty) {
+      throw StateError('A completed order needs at least one product. To undo it, cancel the order instead.');
+    }
+    final ref = _col.doc(o.id);
+    final newQty = <String, int>{};
+    final lineFor = <String, OrderLine>{};
+    for (final l in o.lines) {
+      newQty[l.productId] = (newQty[l.productId] ?? 0) + l.quantity;
+      lineFor[l.productId] = l;
+    }
+    final places = <String, PlaceNames>{};
+
+    await _fs.runTransaction((tx) async {
+      final snap = await tx.get(ref);
+      if (snap.data()?['status'] != OrderStatus.completed.name) {
+        throw StateError('This order is no longer completed – open it again.');
+      }
+      final saved = PurchaseOrder.fromDoc(snap);
+      final oldQty = <String, int>{};
+      for (final l in saved.lines) {
+        oldQty[l.productId] = (oldQty[l.productId] ?? 0) + l.quantity;
+        lineFor.putIfAbsent(l.productId, () => l);
+      }
+      final ids = {...oldQty.keys, ...newQty.keys};
+      final delta = {for (final id in ids) id: (newQty[id] ?? 0) - (oldQty[id] ?? 0)}..removeWhere((_, d) => d == 0);
+
+      // ---- reads ----
+      final current = <String, (int, String, String)>{}; // qty, storeId, companyId
+      for (final id in delta.keys) {
+        final l = lineFor[id]!;
+        final p = await tx.get(_products.doc(id));
+        if (!p.exists) {
+          if (delta[id]! > 0) throw StateError('“${l.productName}” no longer exists. Remove it from the order.');
+          continue; // returning stock of a deleted product: nothing to put back
+        }
+        final d = p.data()!;
+        final q = (d['quantity'] as num?)?.toInt() ?? 0;
+        if (delta[id]! > q) {
+          throw StateError('Not enough “${l.productName}” in ${l.storeName}: $q in stock, ${delta[id]} more needed.');
+        }
+        current[id] = (q, (d['storeId'] as String?) ?? l.storeId, (d['companyId'] as String?) ?? l.companyId);
+      }
+      for (final id in current.keys) {
+        final (_, storeId, companyId) = current[id]!;
+        if (!places.containsKey(storeId)) {
+          final st = await tx.get(_fs.collection('stores').doc(storeId));
+          final co = await tx.get(_fs.collection('companies').doc(companyId));
+          places[storeId] = PlaceNames((st.data()?['name'] as String?) ?? '', (co.data()?['name'] as String?) ?? '');
+        }
+      }
+
+      // ---- writes ----
+      for (final id in current.keys) {
+        final l = lineFor[id]!;
+        final (qty, storeId, companyId) = current[id]!;
+        final after = qty - delta[id]!;
+        tx.update(_products.doc(id), {'quantity': after, 'updatedAt': FieldValue.serverTimestamp()});
+        tx.set(
+          Audit.col.doc(),
+          Audit.entry(
+            type: AuditType.order,
+            productId: id,
+            productName: l.productName,
+            sku: l.sku,
+            storeId: storeId,
+            companyId: companyId,
+            place: places[storeId]!,
+            before: qty,
+            after: after,
+            note: 'Order ${o.number} changed (${delta[id]! > 0 ? '${delta[id]} more' : '${-delta[id]!} fewer'})',
+          ),
+        );
+      }
+      tx.update(ref, {..._header(o), ..._linesData(o), 'updatedAt': FieldValue.serverTimestamp()});
+    });
+  }
+
   /// Cancels an order. If it was completed, its stock is returned to the stores.
   /// Returns the names of products whose stock could not be returned (deleted since).
   static Future<List<String>> cancel(PurchaseOrder o) async {

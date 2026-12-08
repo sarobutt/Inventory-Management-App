@@ -155,6 +155,7 @@ class _SalesScreenState extends State<SalesScreen> {
                             PayMethod.cash => Icons.payments_outlined,
                             PayMethod.credit => Icons.schedule,
                             PayMethod.split => Icons.call_split,
+                            PayMethod.reserved => Icons.bookmark_added_outlined,
                             PayMethod.other => Icons.more_horiz,
                           },
                           color: s.refundedTotal > 0 ? scheme.onErrorContainer : scheme.onPrimaryContainer,
@@ -198,7 +199,12 @@ class _Totals extends StatelessWidget {
     var cash = 0.0;
     var card = 0.0;
     var credit = 0.0;
+    var reserved = 0.0;
     for (final s in sales) {
+      if (s.isReserved) {
+        reserved += s.net; // held stock, no money
+        continue;
+      }
       total += s.total;
       refunds += s.refundedTotal;
       cash += s.cashAmount;
@@ -216,6 +222,7 @@ class _Totals extends StatelessWidget {
         ('Cash', money(cash)),
         ('Card', money(card)),
         ('Credit', money(credit)),
+        ('Reserved', money(reserved)),
       ]),
     ]);
   }
@@ -293,6 +300,16 @@ class SaleDetailScreen extends StatelessWidget {
                     subtitle: Text('Before discount ${money(s.subtotal)}'),
                   ),
                 ),
+              if (s.isReserved)
+                Card(
+                  color: scheme.secondaryContainer,
+                  margin: const EdgeInsets.only(bottom: 8),
+                  child: ListTile(
+                    leading: const Icon(Icons.bookmark_added_outlined),
+                    title: Text('Reserved – ${money(s.net)} of stock held'),
+                    subtitle: const Text('No money taken. "Return items" puts the stock back.'),
+                  ),
+                ),
               if (s.method == PayMethod.credit)
                 Card(
                   color: scheme.tertiaryContainer,
@@ -357,7 +374,7 @@ class SaleDetailScreen extends StatelessWidget {
                   },
                   style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(52)),
                   icon: const Icon(Icons.undo),
-                  label: const Text('Refund items'),
+                  label: Text(s.isReserved ? 'Return reserved items' : 'Refund items'),
                 ),
               if (!isAdmin && !s.fullyRefunded)
                 Text('Refunds are done by an admin.', style: TextStyle(color: scheme.onSurfaceVariant)),
@@ -390,6 +407,7 @@ class _RefundSheetState extends State<_RefundSheet> {
     _method = switch (widget.sale.method) {
       PayMethod.card => PayMethod.card,
       PayMethod.credit => PayMethod.credit,
+      PayMethod.reserved => PayMethod.reserved, // returning held stock: no money back
       _ => PayMethod.cash,
     };
   }
@@ -464,15 +482,18 @@ class _RefundSheetState extends State<_RefundSheet> {
                 ),
               ]),
           const SizedBox(height: 12),
-          SegmentedButton<PayMethod>(
-            segments: const [
-              ButtonSegment(value: PayMethod.cash, label: Text('Cash')),
-              ButtonSegment(value: PayMethod.card, label: Text('Card')),
-              ButtonSegment(value: PayMethod.credit, label: Text('Credit')),
-            ],
-            selected: {_method},
-            onSelectionChanged: _busy ? null : (v) => setState(() => _method = v.first),
-          ),
+          if (widget.sale.isReserved)
+            const Text('Reserved stock coming back – no money is paid out.', textAlign: TextAlign.center)
+          else
+            SegmentedButton<PayMethod>(
+              segments: const [
+                ButtonSegment(value: PayMethod.cash, label: Text('Cash')),
+                ButtonSegment(value: PayMethod.card, label: Text('Card')),
+                ButtonSegment(value: PayMethod.credit, label: Text('Credit')),
+              ],
+              selected: {_method},
+              onSelectionChanged: _busy ? null : (v) => setState(() => _method = v.first),
+            ),
           const SizedBox(height: 12),
           TextField(controller: _reason, decoration: const InputDecoration(labelText: 'Reason (optional)')),
           const SizedBox(height: 16),
@@ -480,7 +501,9 @@ class _RefundSheetState extends State<_RefundSheet> {
             onPressed: _busy || _total <= 0 ? null : _save,
             style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
             icon: const Icon(Icons.undo),
-            label: Text(_busy ? 'Saving…' : 'Refund ${money(_total)}'),
+            label: Text(_busy
+                ? 'Saving…'
+                : (widget.sale.isReserved ? 'Return items (${money(_total)} of stock)' : 'Refund ${money(_total)}')),
           ),
           if (_method == PayMethod.card)
             const Padding(

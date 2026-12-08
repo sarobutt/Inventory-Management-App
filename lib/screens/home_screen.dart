@@ -35,6 +35,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final me = Session.of(context);
+    final isAdmin = me?.isAdmin ?? false; // Inventory is for admins only; POS for everyone
     final scheme = Theme.of(context).colorScheme;
     final name = me == null ? '' : (me.displayName.isEmpty ? me.username : me.displayName.split(' ').first);
 
@@ -84,7 +85,9 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 4),
                 Text('What would you like to do?', style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 16)),
                 const SizedBox(height: 20),
-                if (wide)
+                if (!isAdmin)
+                  pos
+                else if (wide)
                   IntrinsicHeight(
                     child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                       Expanded(child: pos),
@@ -103,7 +106,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   builder: (context, snap) {
                     final sales = snap.data;
                     if (sales == null) return const SizedBox.shrink();
-                    final total = sales.fold<double>(0, (a, s) => a + s.net);
+                    final total = sales.fold<double>(0, (a, s) => a + s.takings);
                     final items = sales.fold<int>(0, (a, s) => a + s.units);
                     return Card(
                       elevation: 0,

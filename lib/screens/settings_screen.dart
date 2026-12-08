@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../data.dart';
 import '../widgets.dart';
+import 'system_check_screen.dart';
 
 /// Admin: shop-wide settings. Reorder level for all products in one place.
 class SettingsScreen extends StatefulWidget {
@@ -106,6 +107,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       : 'Only admins can change prices at the till.'),
                   value: _staffPrice,
                   onChanged: (v) => setState(() => _staffPrice = v),
+                ),
+                const SizedBox(height: 12),
+                const SectionTitle('Checks'),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.fact_check_outlined),
+                  title: const Text('System check'),
+                  subtitle: const Text('Test that sales, refunds and orders move stock and money correctly'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SystemCheckScreen())),
                 ),
                 const SizedBox(height: 20),
                 FilledButton.icon(

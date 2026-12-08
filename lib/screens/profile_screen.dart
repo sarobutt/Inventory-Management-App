@@ -101,7 +101,7 @@ class ProfileScreen extends StatelessWidget {
                   ListTile(
                     leading: const Icon(Icons.tune),
                     title: const Text('Shop settings'),
-                    subtitle: const Text('Reorder level for all products'),
+                    subtitle: const Text('Reorder level, till prices, system check'),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SettingsScreen())),
                   ),

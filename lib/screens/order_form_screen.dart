@@ -51,6 +51,10 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
   OrderStatus get _status => widget.order?.status ?? OrderStatus.draft;
   bool get _isDraft => _status == OrderStatus.draft;
 
+  /// Products can be added, removed, replaced or changed on drafts AND completed orders
+  /// (a completed order's stock is adjusted by the difference when saved).
+  bool get _linesEditable => _status != OrderStatus.cancelled;
+
   double get _linesTotal => _lines.fold<double>(0, (a, l) => a + l.total);
 
   @override
@@ -198,9 +202,13 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
   }
 
   Future<void> _save() => _run(() async {
-        await Orders.save(_current(), isNew: _isNew);
+        if (_status == OrderStatus.completed) {
+          await Orders.saveCompleted(_current()); // adjusts stock for any product changes
+        } else {
+          await Orders.save(_current(), isNew: _isNew);
+        }
         await _applyInvoiceChanges();
-      }, _isDraft ? 'Order saved as draft' : 'Order updated');
+      }, _isDraft ? 'Order saved as draft' : 'Order updated – stock adjusted for any product changes');
 
   Future<void> _complete() async {
     if (!_formKey.currentState!.validate()) return;
@@ -311,7 +319,7 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
           ListTile(
             leading: const Icon(Icons.local_shipping_outlined),
             title: const Text('Delivery note'),
-            subtitle: const Text('Wholesale unit price, batch code, expiry · no storage units'),
+            subtitle: const Text('Order prices, batch code, expiry · no storage units'),
             onTap: () => Navigator.pop(ctx, OrderDocType.deliveryNote),
           ),
           ListTile(
@@ -565,8 +573,8 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
                       '${_lines[i].quantity} × ${money(_lines[i].unitPrice)} = ${money(_lines[i].total)}',
                     ),
                     isThreeLine: true,
-                    onTap: _isDraft ? () => _editLine(i) : null,
-                    trailing: _isDraft
+                    onTap: _linesEditable ? () => _editLine(i) : null,
+                    trailing: _linesEditable
                         ? IconButton(
                             tooltip: 'Remove',
                             icon: Icon(Icons.remove_circle_outline, color: scheme.error),
@@ -575,7 +583,16 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
                         : null,
                   ),
                 ),
-              if (_isDraft)
+              if (_status == OrderStatus.completed)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    'You can still add, remove, replace or change products and prices. '
+                    'When you tap "Save changes", the stock is adjusted by the difference.',
+                    style: TextStyle(color: scheme.onSurfaceVariant),
+                  ),
+                ),
+              if (_linesEditable)
                 Row(
                   children: [
                     Expanded(
@@ -1061,7 +1078,7 @@ class _DocPricesScreenState extends State<_DocPricesScreen> {
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
         children: [
           Text(
-            'Unit prices start as the ${isPo ? 'retail' : 'wholesale'} price. Change any of them for this '
+            'Unit prices start as the ${isPo ? 'retail' : 'order\'s'} price. Change any of them for this '
             '${isPo ? 'purchase order' : 'delivery note'}; the product’s own prices are not changed.',
             style: TextStyle(color: scheme.onSurfaceVariant),
           ),
@@ -1078,7 +1095,7 @@ class _DocPricesScreenState extends State<_DocPricesScreen> {
                     [
                       'Qty ${widget.lines[i].quantity}',
                       if (defaultDocPrice(widget.type, widget.lines[i]) != null)
-                        '${isPo ? 'Retail' : 'Wholesale'} ${money(defaultDocPrice(widget.type, widget.lines[i])!)}',
+                        '${isPo ? 'Retail' : 'Order price'} ${money(defaultDocPrice(widget.type, widget.lines[i])!)}',
                     ].join(' · '),
                     style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
                   ),
