@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../auth.dart';
 import '../barcode.dart';
 import '../data.dart';
+import '../report.dart';
 import '../widgets.dart';
 import 'audit_screen.dart';
 import 'move_products_screen.dart';
@@ -283,6 +285,27 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
     }
   }
 
+  /// Export just this product (all its details, with its photo).
+  Future<void> _exportProduct() async {
+    final p = widget.product;
+    if (p == null) return;
+    try {
+      final company = await Db.watchCompany(p.companyId).first;
+      final store = await Db.watchStore(p.storeId).first;
+      if (!mounted) return;
+      await exportProducts(
+        context,
+        scope: p.name,
+        products: [p],
+        companies: [if (company != null) company],
+        stores: [if (store != null) store],
+        isAdmin: Session.isAdmin(context),
+      );
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
   Future<void> _pickPhoto(ImageSource source) async {
     try {
       final picked = await ImagePicker().pickImage(
@@ -401,6 +424,12 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
       appBar: AppBar(
         title: Text(_isEdit ? 'Edit product' : 'New product'),
         actions: [
+          if (_isEdit)
+            IconButton(
+              tooltip: 'Export this product (Excel, PDF, PNG)',
+              icon: const Icon(Icons.ios_share),
+              onPressed: _saving ? null : _exportProduct,
+            ),
           if (_isEdit)
             IconButton(
               tooltip: 'Move to another store',
