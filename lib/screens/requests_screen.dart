@@ -143,7 +143,7 @@ class _RequestCardState extends State<_RequestCard> {
       await action();
       if (mounted) showMessage(context, done);
     } catch (e) {
-      if (mounted) showMessage(context, e is StateError ? e.message : 'Failed: $e');
+      if (mounted) showMessage(context, isAppRefusal(e) ? friendlyError(e) : 'Failed: ${friendlyError(e)}');
     } finally {
       if (mounted) setState(() => _busy = false);
     }

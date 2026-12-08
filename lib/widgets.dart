@@ -63,10 +63,26 @@ Future<void> pullRefresh(BuildContext context, Future<void> Function() fetch, Vo
   resubscribe();
 }
 
+/// A readable message for an error. The app's own checks (e.g. "Only 1 left in stock")
+/// come through as-is; in a browser they arrive wrapped ("Dart exception: Bad state: …"),
+/// so that wrapping is removed.
+String friendlyError(Object error) {
+  if (error is StateError) return error.message;
+  var t = '$error';
+  final i = t.indexOf('Bad state: ');
+  if (i >= 0) return t.substring(i + 'Bad state: '.length).trim();
+  t = t.replaceFirst(RegExp(r'^(Error: )?(Dart exception: )?'), '');
+  return t;
+}
+
+/// True if the error is one of the app's own refusals (not a connection or permission problem).
+bool isAppRefusal(Object error) => error is StateError || '$error'.contains('Bad state: ');
+
 void showError(BuildContext context, Object error) {
+  final own = isAppRefusal(error);
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(
-      content: Text('Something went wrong: $error'),
+      content: Text(own ? friendlyError(error) : 'Something went wrong: ${friendlyError(error)}'),
       backgroundColor: Theme.of(context).colorScheme.error,
     ),
   );

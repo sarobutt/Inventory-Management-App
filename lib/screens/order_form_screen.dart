@@ -193,8 +193,8 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _busy = false);
-      if (e is StateError) {
-        showMessage(context, e.message);
+      if (isAppRefusal(e)) {
+        showMessage(context, friendlyError(e));
       } else {
         showError(context, e);
       }
@@ -279,7 +279,7 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _busy = false);
-      showMessage(context, e is StateError ? e.message : 'Could not cancel: $e');
+      showMessage(context, isAppRefusal(e) ? friendlyError(e) : 'Could not cancel: ${friendlyError(e)}');
     }
   }
 
@@ -300,7 +300,7 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _busy = false);
-      showMessage(context, e is StateError ? e.message : 'Could not delete: $e');
+      showMessage(context, isAppRefusal(e) ? friendlyError(e) : 'Could not delete: ${friendlyError(e)}');
     }
   }
 

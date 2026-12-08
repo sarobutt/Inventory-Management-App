@@ -5,6 +5,7 @@ import 'order_docs.dart';
 import 'orders.dart';
 import 'pos.dart';
 import 'receipt.dart';
+import 'widgets.dart' show friendlyError, isAppRefusal;
 
 /// One line of the system check report.
 class CheckResult {
@@ -89,7 +90,7 @@ class SystemCheck {
       final detail = await body();
       _add(name, true, detail);
     } catch (e) {
-      _add(name, false, e is StateError ? e.message : '$e');
+      _add(name, false, friendlyError(e));
     }
   }
 
@@ -173,8 +174,8 @@ class SystemCheck {
         var refused = false;
         try {
           await _sell(1, method: PayMethod.credit);
-        } on StateError {
-          refused = true;
+        } catch (e) {
+          refused = isAppRefusal(e); // the app's own "not enough stock" etc. (wrapped in a browser)
         }
         _expect(refused, 'A credit sale without a customer was allowed');
         final s = await _sell(1, method: PayMethod.credit, customer: 'Test customer');
@@ -202,8 +203,8 @@ class SystemCheck {
         var refused = false;
         try {
           await _sell(2, method: PayMethod.cash);
-        } on StateError {
-          refused = true;
+        } catch (e) {
+          refused = isAppRefusal(e); // the app's own "not enough stock" etc. (wrapped in a browser)
         }
         final q = await _qty(_productA!);
         _expect(refused, 'Selling 2 with 1 in stock was allowed');
@@ -224,8 +225,8 @@ class SystemCheck {
         var refused = false;
         try {
           await Pos.refund(await _reload(cashSale), qtyByLine: {0: 2}, method: PayMethod.cash);
-        } on StateError {
-          refused = true;
+        } catch (e) {
+          refused = isAppRefusal(e); // the app's own "not enough stock" etc. (wrapped in a browser)
         }
         final q = await _qty(_productA!);
         _expect(refused && q == 2, 'Over-refund allowed or stock changed ($q)');
@@ -299,8 +300,8 @@ class SystemCheck {
         var refused = false;
         try {
           await Orders.saveCompleted(order([line(_productA!, _displayId!, 'Display Unit', 50)], OrderStatus.completed));
-        } on StateError {
-          refused = true;
+        } catch (e) {
+          refused = isAppRefusal(e); // the app's own "not enough stock" etc. (wrapped in a browser)
         }
         final qa = await _qty(_productA!);
         _expect(refused && qa == 3, 'Allowed, or stock changed ($qa)');
