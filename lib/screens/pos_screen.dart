@@ -1,14 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../auth.dart';
+import '../customers.dart';
 import '../data.dart';
 import '../export.dart';
 import '../pos.dart';
 import '../product_photo.dart';
 import '../receipt.dart';
 import '../widgets.dart';
+import 'customers_screen.dart';
 import 'find_document.dart';
 import 'sales_screen.dart';
 import 'scanner_screen.dart';
@@ -296,6 +300,11 @@ class _PosScreenState extends State<PosScreen> {
                 title: const Text('Point of sale'),
                 actions: [
                   IconButton(
+                    tooltip: 'Customers',
+                    icon: const Icon(Icons.people_outline),
+                    onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CustomersScreen())),
+                  ),
+                  IconButton(
                     tooltip: 'Sales & refunds',
                     icon: const Icon(Icons.receipt_long_outlined),
                     onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SalesScreen())),
@@ -492,6 +501,11 @@ class _PaymentSheetState extends State<_PaymentSheet> {
   bool _amountOn = false; // fixed goodwill amount in QAR instead of a percentage
   final _name = TextEditingController();
   final _phone = TextEditingController();
+  // Customer lookup by phone number (existing / new).
+  Timer? _lookupTimer;
+  String _lookedUpKey = '';
+  Customer? _customer;
+  bool _lookingUp = false;
   final _received = TextEditingController();
   final _cardPart = TextEditingController();
   final _note = TextEditingController();
@@ -499,6 +513,7 @@ class _PaymentSheetState extends State<_PaymentSheet> {
 
   @override
   void dispose() {
+    _lookupTimer?.cancel();
     _name.dispose();
     _phone.dispose();
     _address.dispose();
@@ -524,6 +539,36 @@ class _PaymentSheetState extends State<_PaymentSheet> {
   double get _total => widget.total - _discountValue + _charge;
 
   double? get _receivedValue => parseMoney(_received.text);
+
+  void _onPhoneChanged(String v) {
+    setState(() {});
+    _lookupTimer?.cancel();
+    final key = phoneKey(v);
+    if (key.isEmpty) {
+      setState(() {
+        _customer = null;
+        _lookedUpKey = '';
+      });
+      return;
+    }
+    if (key == _lookedUpKey) return;
+    _lookupTimer = Timer(const Duration(milliseconds: 450), () async {
+      setState(() => _lookingUp = true);
+      Customer? c;
+      try {
+        c = await Customers.findByPhone(key);
+      } catch (_) {
+        c = null;
+      }
+      if (!mounted || phoneKey(_phone.text) != key) return;
+      setState(() {
+        _lookingUp = false;
+        _lookedUpKey = key;
+        _customer = c;
+        if (c != null && c.name.isNotEmpty && _name.text.trim().isEmpty) _name.text = c.name;
+      });
+    });
+  }
   double get _cardValue => parseMoney(_cardPart.text) ?? 0;
 
   /// Cash the customer has to hand over (all of it for cash, the rest for card + cash).
@@ -636,6 +681,41 @@ class _PaymentSheetState extends State<_PaymentSheet> {
           Text('Customer / company${needCustomer ? '' : ' (optional)'}', style: const TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
           TextField(
+            controller: _phone,
+            keyboardType: TextInputType.phone,
+            decoration: InputDecoration(
+              labelText: 'Phone number',
+              prefixIcon: const Icon(Icons.phone_outlined),
+              errorText: needCustomer && _phone.text.trim().isEmpty ? needWhy : null,
+            ),
+            onChanged: _onPhoneChanged,
+          ),
+          if (phoneKey(_phone.text).isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 6, bottom: 4),
+              child: _lookingUp || _lookedUpKey != phoneKey(_phone.text)
+                  ? const Text('Checking customer…')
+                  : (_customer != null
+                      ? Row(children: [
+                          Icon(Icons.verified_user_outlined, size: 18, color: scheme.primary),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Existing customer${_customer!.name.isEmpty ? '' : ' – ${_customer!.name}'} · '
+                              '${_customer!.visits} visit${_customer!.visits == 1 ? '' : 's'}'
+                              '${_customer!.lastVisitAt == null ? '' : ' · last ${formatDate(_customer!.lastVisitAt)}'}',
+                              style: TextStyle(color: scheme.primary, fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                        ])
+                      : Row(children: [
+                          Icon(Icons.person_add_alt, size: 18, color: scheme.onSurfaceVariant),
+                          const SizedBox(width: 6),
+                          const Expanded(child: Text('New customer – saved with this sale')),
+                        ])),
+            ),
+          const SizedBox(height: 10),
+          TextField(
             controller: _name,
             textCapitalization: TextCapitalization.words,
             decoration: InputDecoration(
@@ -646,16 +726,6 @@ class _PaymentSheetState extends State<_PaymentSheet> {
             onChanged: (_) => setState(() {}),
           ),
           const SizedBox(height: 10),
-          TextField(
-            controller: _phone,
-            keyboardType: TextInputType.phone,
-            decoration: InputDecoration(
-              labelText: 'Phone number',
-              prefixIcon: const Icon(Icons.phone_outlined),
-              errorText: needCustomer && _phone.text.trim().isEmpty ? needWhy : null,
-            ),
-            onChanged: (_) => setState(() {}),
-          ),
           if (_delivery) ...[
             const SizedBox(height: 10),
             TextField(

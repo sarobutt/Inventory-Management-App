@@ -147,6 +147,15 @@ service cloud.firestore {
                             && request.resource.data.data.size() <= 950000;
     }
 
+    // ---------- customers (saved from the till; phone number = document id) ----------
+    match /customers/{id} {
+      allow read: if isActive();
+      allow create, update: if isActive()
+                            && request.resource.data.phoneKey == id
+                            && (!('name' in request.resource.data) || request.resource.data.name is string);
+      allow delete: if isAdmin();
+    }
+
     // ---------- point of sale ----------
     // Everyone signed in can sell (record their own sale) and see sales; only admins refund.
     match /sales/{id} {

@@ -8,6 +8,7 @@ import '../pos.dart';
 import '../receipt.dart';
 import '../report.dart';
 import '../widgets.dart';
+import 'customers_screen.dart';
 import 'end_of_day_screen.dart';
 import 'find_document.dart';
 
@@ -101,6 +102,11 @@ class _SalesScreenState extends State<SalesScreen> {
                 tooltip: 'Scan a receipt barcode',
                 icon: const Icon(Icons.qr_code_scanner),
                 onPressed: () => scanAndOpenDocument(context),
+              ),
+              IconButton(
+                tooltip: 'Customers',
+                icon: const Icon(Icons.people_outline),
+                onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const CustomersScreen())),
               ),
               IconButton(
                 tooltip: 'End of day report',
@@ -279,7 +285,10 @@ class SaleDetailScreen extends StatelessWidget {
                   child: ListTile(
                     leading: const Icon(Icons.person_outline),
                     title: Text(s.customerName.isEmpty ? 'Customer' : s.customerName),
-                    subtitle: s.customerPhone.isEmpty ? null : Text(s.customerPhone),
+                    subtitle: Text([
+                      if (s.customerPhone.isNotEmpty) s.customerPhone,
+                      if (s.customerId.isNotEmpty) s.newCustomer ? 'New customer' : 'Existing customer',
+                    ].join(' · ')),
                   ),
                 ),
               if (s.delivery)

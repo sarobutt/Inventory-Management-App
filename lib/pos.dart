@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'audit.dart';
 import 'auth.dart';
+import 'customers.dart';
 import 'data.dart';
 
 // =====================================================================
@@ -174,6 +175,8 @@ class Sale {
   final String customerPhone;
   final double cardAmount;
   final double cashAmount;
+  final String customerId; // customers/{id} (phone digits), '' if no phone was given
+  final bool newCustomer; // first sale for this phone number
   final double subtotal;
   final double discountPercent;
   final double discountAmount;
@@ -216,6 +219,8 @@ class Sale {
     this.customerPhone = '',
     this.cardAmount = 0,
     this.cashAmount = 0,
+    this.customerId = '',
+    this.newCustomer = false,
     double? subtotal,
     this.discountPercent = 0,
     this.discountAmount = 0,
@@ -256,6 +261,8 @@ class Sale {
       ],
       customerName: (d['customerName'] as String?) ?? '',
       customerPhone: (d['customerPhone'] as String?) ?? '',
+      customerId: (d['customerId'] as String?) ?? '',
+      newCustomer: d['newCustomer'] == true,
       subtotal: (d['subtotal'] as num?)?.toDouble(),
       discountPercent: (d['discountPercent'] as num?)?.toDouble() ?? 0,
       discountAmount: (d['discountAmount'] as num?)?.toDouble() ?? 0,
@@ -383,8 +390,12 @@ class Pos {
     if (change != null && change < -0.001) throw StateError('Cash received is less than the cash to pay.');
 
     var beforeQty = <int>[];
+    final custKey = phoneKey(customerPhone);
+    final custRef = custKey.isEmpty ? null : Customers.col.doc(custKey);
     await _fs.runTransaction((tx) async {
-      // 1. Read the live stock of every product (reads must come first).
+      // 1. Read the live stock of every product, and the customer (reads must come first).
+      final custSnap = custRef == null ? null : await tx.get(custRef);
+      final isNewCustomer = custSnap != null && !custSnap.exists;
       final snaps = <DocumentSnapshot<Map<String, dynamic>>>[];
       for (final l in cart) {
         snaps.add(await tx.get(_products.doc(l.product.id)));
@@ -442,6 +453,8 @@ class Pos {
         if (method == PayMethod.reserved) 'reservedValue': total,
         'customerName': customerName.trim(),
         'customerPhone': customerPhone.trim(),
+        if (custRef != null) 'customerId': custKey,
+        if (custRef != null) 'newCustomer': isNewCustomer,
         if (received != null && takesCash) 'received': received,
         if (change != null) 'change': change,
         'note': note,
@@ -449,6 +462,24 @@ class Pos {
         'status': 'completed',
         'refunds': const <Map<String, dynamic>>[],
       });
+      // Save / update the customer (phone number = who they are).
+      if (custRef != null) {
+        final name = customerName.trim();
+        tx.set(
+          custRef,
+          {
+            'phoneKey': custKey,
+            'phone': customerPhone.trim(),
+            if (name.isNotEmpty) 'name': name,
+            if (isNewCustomer) 'firstVisitAt': FieldValue.serverTimestamp(),
+            'lastVisitAt': FieldValue.serverTimestamp(),
+            'visits': FieldValue.increment(1),
+            'totalSpent': FieldValue.increment(method == PayMethod.reserved ? 0 : total),
+            'updatedAt': FieldValue.serverTimestamp(),
+          },
+          SetOptions(merge: true),
+        );
+      }
       for (var i = 0; i < cart.length; i++) {
         final l = cart[i];
         final after = before[i] - l.qty;
@@ -560,6 +591,13 @@ class Pos {
             ),
           );
         }
+      }
+      if (live.customerId.isNotEmpty && !live.isReserved) {
+        tx.set(
+          Customers.col.doc(live.customerId),
+          {'phoneKey': live.customerId, 'totalSpent': FieldValue.increment(-total), 'updatedAt': FieldValue.serverTimestamp()},
+          SetOptions(merge: true),
+        );
       }
       final refundedTotal = live.refundedTotal + total;
       final allBack = newLines.every((l) => l.refundable <= 0);
