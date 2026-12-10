@@ -43,8 +43,8 @@ class _PosScreenState extends State<PosScreen> {
   Map<String, String> _companyName = {};
   List<Product> _sellable = const [];
   List<Product> _allProducts = const [];
-  List<Company> _companies = const [];
-  List<Store> _stores = const [];
+  List<Company> _companyList = const [];
+  List<Store> _storeList = const [];
   Map<String, Product> _live = {};
   bool _isAdmin = false;
 
@@ -271,7 +271,7 @@ class _PosScreenState extends State<PosScreen> {
         context: context,
         isScrollControlled: true,
         useSafeArea: true,
-        builder: (_) => _AddToInventorySheet(code: code, companies: _companies, stores: _stores),
+        builder: (_) => _AddToInventorySheet(code: code, companies: _companyList, stores: _storeList),
       );
       await _resumeCamera();
       if (added != null && mounted) {
@@ -412,8 +412,8 @@ class _PosScreenState extends State<PosScreen> {
             _sellable = products.where((p) => display.contains(p.storeId)).toList();
             _live = {for (final p in products) p.id: p};
             _allProducts = products;
-            _companies = companySnap.data ?? const <Company>[];
-            _stores = stores;
+            _companyList = companySnap.data ?? const <Company>[];
+            _storeList = stores;
 
             final q = _q.trim();
             List<Product> hits = const [];
