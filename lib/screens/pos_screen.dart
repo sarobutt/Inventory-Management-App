@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../auth.dart';
+import '../barcode.dart';
 import '../customers.dart';
 import '../data.dart';
 import '../export.dart';
@@ -15,7 +17,6 @@ import '../widgets.dart';
 import 'customers_screen.dart';
 import 'find_document.dart';
 import 'sales_screen.dart';
-import 'scanner_screen.dart';
 
 /// The till: find products (search or scan) in the Display Stores, build a basket,
 /// take payment (cash / card / other – card is done on the card machine by hand),
@@ -41,17 +42,97 @@ class _PosScreenState extends State<PosScreen> {
   Map<String, Store> _storeById = {};
   Map<String, String> _companyName = {};
   List<Product> _sellable = const [];
+  List<Product> _allProducts = const [];
+  List<Company> _companies = const [];
+  List<Store> _stores = const [];
   Map<String, Product> _live = {};
+  bool _isAdmin = false;
+
+  // Built-in camera: stays on between items and between sales (no open/close delay).
+  static bool _cameraWanted = false; // remembered while the app is open
+  MobileScannerController? _cam;
+  String? _camCandidate;
+  int _camStreak = 0;
+  DateTime _camLast = DateTime.fromMillisecondsSinceEpoch(0);
+  String? _camAccepted; // last barcode added; ignored until it leaves the camera's view
+  DateTime _camAcceptedSeen = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _busyWithCode = false;
 
   @override
   void initState() {
     super.initState();
     HardwareKeyboard.instance.addHandler(_onKey);
+    if (_cameraWanted) _cameraOn();
+  }
+
+  void _cameraOn() {
+    _cam ??= MobileScannerController(detectionSpeed: DetectionSpeed.normal, detectionTimeoutMs: 150);
+    _cameraWanted = true;
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _cameraOff() async {
+    _cameraWanted = false;
+    final c = _cam;
+    setState(() => _cam = null);
+    try {
+      await c?.stop();
+    } catch (_) {}
+    await c?.dispose();
+  }
+
+  /// Pause the camera while a sheet or dialog is open, and start it again afterwards.
+  Future<void> _pauseCamera() async {
+    try {
+      await _cam?.stop();
+    } catch (_) {}
+  }
+
+  Future<void> _resumeCamera() async {
+    if (!mounted || _cam == null) return;
+    try {
+      await _cam!.start();
+    } catch (_) {}
+  }
+
+  void _onCamera(BarcodeCapture capture) {
+    String? value;
+    for (final b in capture.barcodes) {
+      final v = b.rawValue?.trim();
+      if (v != null && v.isNotEmpty) {
+        value = v;
+        break;
+      }
+    }
+    if (value == null || _busyWithCode || ModalRoute.of(context)?.isCurrent != true) return;
+    final now = DateTime.now();
+    // The item just added is probably still in front of the camera: wait until it's gone.
+    if (value == _camAccepted && now.difference(_camAcceptedSeen) < const Duration(milliseconds: 1200)) {
+      _camAcceptedSeen = now;
+      return;
+    }
+    if (value == _camCandidate && now.difference(_camLast) < const Duration(milliseconds: 900)) {
+      _camStreak++;
+    } else {
+      _camCandidate = value;
+      _camStreak = 1;
+    }
+    _camLast = now;
+    if (_camStreak >= 2) {
+      // Two identical reads in a row: accept it.
+      _camStreak = 0;
+      _camAccepted = value;
+      _camAcceptedSeen = now;
+      HapticFeedback.mediumImpact();
+      SystemSound.play(SystemSoundType.click);
+      _handleCode(value);
+    }
   }
 
   @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onKey);
+    _cam?.dispose();
     _searchCtrl.dispose();
     _searchFocus.dispose();
     super.dispose();
@@ -139,33 +220,80 @@ class _PosScreenState extends State<PosScreen> {
       return;
     }
     final exact = _sellable.where((p) => sameBarcode(p.sku, text)).toList();
-    if (exact.isNotEmpty) {
-      exact.sort((a, b) => _stockOf(b).compareTo(_stockOf(a)));
-      _add(exact.first, isAdmin: isAdmin);
-    } else if (hits.isEmpty) {
-      showMessage(context, '"$text" is not in a Display Store.');
-      if (kIsWeb) _searchFocus.requestFocus();
+    if (exact.isNotEmpty || hits.isEmpty) {
+      // A scanned / typed barcode (also handles "not in the inventory").
+      setState(() {
+        _searchCtrl.clear();
+        _q = '';
+      });
+      _handleCode(text).then((_) {
+        if (kIsWeb && mounted) _searchFocus.requestFocus();
+      });
+    }
+  }
+
+  /// A barcode from the camera, a USB scanner or typed in: add the product, open a
+  /// receipt, or – if it's not in the inventory – offer to add it (admins).
+  Future<void> _handleCode(String code) async {
+    if (_busyWithCode) return;
+    _busyWithCode = true;
+    try {
+      final isAdmin = _isAdmin;
+      if (looksLikeReceiptNumber(code)) {
+        await _pauseCamera();
+        if (mounted) await openDocumentByNumber(context, code); // a receipt: open the sale
+        await _resumeCamera();
+        return;
+      }
+      final matches = _sellable.where((p) => sameBarcode(p.sku, code)).toList();
+      if (matches.isNotEmpty) {
+        matches.sort((a, b) => _stockOf(b).compareTo(_stockOf(a))); // prefer one with stock
+        _add(matches.first, isAdmin: isAdmin);
+        return;
+      }
+      final elsewhere = _allProducts.where((p) => sameBarcode(p.sku, code)).toList();
+      if (elsewhere.isNotEmpty) {
+        final where = elsewhere
+            .take(3)
+            .map((p) => '${_companyName[p.companyId] ?? ''} · ${_storeById[p.storeId]?.name ?? ''} (${p.quantity})')
+            .join(', ');
+        showMessage(context, '"${elsewhere.first.name}" is not in a Display Unit – it is in $where. '
+            'Move stock to the Display Unit to sell it.');
+        return;
+      }
+      if (!isAdmin) {
+        showMessage(context, 'Barcode $code is not in the inventory. Ask an admin to add it.');
+        return;
+      }
+      await _pauseCamera();
+      if (!mounted) return;
+      final added = await showModalBottomSheet<Product>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        builder: (_) => _AddToInventorySheet(code: code, companies: _companies, stores: _stores),
+      );
+      await _resumeCamera();
+      if (added != null && mounted) {
+        final store = _storeById[added.storeId];
+        if (store != null && isDisplayStore(store.name) && added.quantity > 0) {
+          _live[added.id] = added;
+          _add(added, isAdmin: isAdmin);
+        } else {
+          showMessage(context, '"${added.name}" added to ${store?.name ?? 'the inventory'}.');
+        }
+      }
+    } finally {
+      _busyWithCode = false;
     }
   }
 
   Future<void> _scan({required bool isAdmin}) async {
-    final code = await Navigator.push<String>(context, MaterialPageRoute(builder: (_) => const ScannerScreen()));
-    if (code == null || !mounted) {
-      _readyForNext();
+    if (_cam != null) {
+      await _cameraOff(); // the button switches the built-in camera on and off
       return;
     }
-    if (looksLikeReceiptNumber(code)) {
-      await openDocumentByNumber(context, code); // a receipt: open the sale
-      return;
-    }
-    final matches = _sellable.where((p) => sameBarcode(p.sku, code)).toList();
-    if (matches.isEmpty) {
-      showMessage(context, 'Barcode $code is not in a Display Store.');
-      return;
-    }
-    // Prefer one that still has stock.
-    matches.sort((a, b) => _stockOf(b).compareTo(_stockOf(a)));
-    _add(matches.first, isAdmin: isAdmin);
+    _cameraOn();
   }
 
   Future<void> _editLine(CartLine l, {required bool isAdmin}) async {
@@ -237,6 +365,8 @@ class _PosScreenState extends State<PosScreen> {
         return;
       }
     }
+    await _pauseCamera();
+    if (!mounted) return;
     final sale = await showModalBottomSheet<Sale>(
       context: context,
       isScrollControlled: true,
@@ -245,26 +375,21 @@ class _PosScreenState extends State<PosScreen> {
     );
     if (sale == null || !mounted) {
       _readyForNext();
+      await _resumeCamera();
       return;
     }
     setState(() => _cart.clear());
     await showReceiptActions(context, sale, title: 'Sale complete');
-    if (!mounted) return;
-    // Start the next sale on a completely fresh till screen (new scanner, empty basket,
-    // latest stock) – like refreshing, but without reloading the whole website.
-    Navigator.pushReplacement(
-      context,
-      PageRouteBuilder(
-        pageBuilder: (_, __, ___) => const PosScreen(),
-        transitionDuration: Duration.zero,
-        reverseTransitionDuration: Duration.zero,
-      ),
-    );
+    // Ready for the next customer straight away: empty basket, search box ready, camera on.
+    _camAccepted = null;
+    _readyForNext();
+    await _resumeCamera();
   }
 
   @override
   Widget build(BuildContext context) {
     final isAdmin = Session.isAdmin(context);
+    _isAdmin = isAdmin;
     final scheme = Theme.of(context).colorScheme;
 
     return StreamBuilder<List<Store>>(
@@ -286,6 +411,9 @@ class _PosScreenState extends State<PosScreen> {
             final display = {for (final s in stores) if (isDisplayStore(s.name)) s.id};
             _sellable = products.where((p) => display.contains(p.storeId)).toList();
             _live = {for (final p in products) p.id: p};
+            _allProducts = products;
+            _companies = companySnap.data ?? const <Company>[];
+            _stores = stores;
 
             final q = _q.trim();
             List<Product> hits = const [];
@@ -355,12 +483,44 @@ class _PosScreenState extends State<PosScreen> {
                     ),
                     const SizedBox(width: 8),
                     IconButton.filled(
-                      tooltip: 'Scan barcode',
+                      tooltip: _cam == null ? 'Turn the camera scanner on' : 'Turn the camera off',
                       iconSize: 28,
                       onPressed: () => _scan(isAdmin: isAdmin),
-                      icon: const Icon(Icons.qr_code_scanner),
+                      icon: Icon(_cam == null ? Icons.qr_code_scanner : Icons.videocam_off_outlined),
                     ),
                   ]),
+                  if (_cam != null) ...[
+                    const SizedBox(height: 10),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(16),
+                      child: SizedBox(
+                        height: 190,
+                        child: Stack(fit: StackFit.expand, children: [
+                          MobileScanner(controller: _cam!, onDetect: _onCamera),
+                          Center(
+                            child: Container(
+                              width: 260,
+                              height: 110,
+                              decoration: BoxDecoration(
+                                border: Border.all(color: Colors.white, width: 2),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                          ),
+                          const Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 8,
+                            child: Text('Hold each item up to the camera – it is added automatically',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600, shadows: [
+                                  Shadow(blurRadius: 4, color: Colors.black),
+                                ])),
+                          ),
+                        ]),
+                      ),
+                    ),
+                  ],
                   if (q.isNotEmpty) ...[
                     const SizedBox(height: 8),
                     if (hits.isEmpty)
@@ -935,21 +1095,27 @@ Future<void> showReceiptActions(BuildContext context, Sale sale, {String title =
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('${sale.number}\n${money(sale.total)} · ${payMethodLabel(sale.method)}'
               '${sale.change != null && sale.change! > 0 ? '\nChange ${money(sale.change!)}' : ''}'),
-          if (Pos.lastStockMoves.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            const Text('Stock', style: TextStyle(fontWeight: FontWeight.w600)),
-            for (final m in Pos.lastStockMoves)
-              Text(
-                m.ok
-                    ? '${m.product} – ${m.store}: ${m.before} → ${m.actual ?? m.expected}'
-                    : '⚠ ${m.product} – ${m.store}: should be ${m.expected}, database shows ${m.actual}',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: m.ok ? null : Theme.of(ctx).colorScheme.error,
-                  fontWeight: m.ok ? null : FontWeight.w700,
-                ),
-              ),
-          ],
+          ValueListenableBuilder<List<StockMove>>(
+            valueListenable: Pos.stockCheck,
+            builder: (_, moves, __) => moves.isEmpty
+                ? const SizedBox.shrink()
+                : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    const SizedBox(height: 12),
+                    const Text('Stock', style: TextStyle(fontWeight: FontWeight.w600)),
+                    for (final m in moves)
+                      Text(
+                        m.ok
+                            ? '${m.product} – ${m.store}: ${m.before} → ${m.actual ?? m.expected}'
+                                '${m.actual == null ? '' : ' ✓'}'
+                            : '⚠ ${m.product} – ${m.store}: should be ${m.expected}, database shows ${m.actual}',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: m.ok ? null : Theme.of(ctx).colorScheme.error,
+                          fontWeight: m.ok ? null : FontWeight.w700,
+                        ),
+                      ),
+                  ]),
+          ),
         ]),
       ),
       actions: [
@@ -968,6 +1134,205 @@ Future<void> showReceiptActions(BuildContext context, Sale sale, {String title =
       title: 'Receipt ${sale.number}',
       fileBaseName: 'Receipt_${sale.number}',
       pdf: () => buildReceiptPdf(sale),
+    );
+  }
+}
+
+/// A barcode that isn't in the inventory yet (admin): barcode/SKU and name are filled in
+/// automatically; choose the company, the storage unit, the price and how much stock there is.
+class _AddToInventorySheet extends StatefulWidget {
+  final String code;
+  final List<Company> companies;
+  final List<Store> stores;
+  const _AddToInventorySheet({required this.code, required this.companies, required this.stores});
+
+  @override
+  State<_AddToInventorySheet> createState() => _AddToInventorySheetState();
+}
+
+class _AddToInventorySheetState extends State<_AddToInventorySheet> {
+  final _name = TextEditingController();
+  final _price = TextEditingController();
+  final _qty = TextEditingController(text: '1');
+  String? _companyId;
+  String? _storeId;
+  bool _lookingUp = true;
+  String _source = '';
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    lookupBarcode(widget.code).then((info) {
+      if (!mounted) return;
+      setState(() {
+        _lookingUp = false;
+        if ((info.name ?? '').isNotEmpty && _name.text.isEmpty) {
+          _name.text = info.name!;
+          _source = info.source;
+        }
+        final retail = info.prices?.retail;
+        if (retail != null && _price.text.isEmpty) _price.text = retail.toStringAsFixed(2);
+      });
+    }).catchError((_) {
+      if (mounted) setState(() => _lookingUp = false);
+    });
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _price.dispose();
+    _qty.dispose();
+    super.dispose();
+  }
+
+  List<Store> get _units {
+    final list = [for (final s in widget.stores) if (s.companyId == _companyId) s];
+    // Display Unit first (that's what the till sells from).
+    list.sort((a, b) {
+      final da = isDisplayStore(a.name) ? 0 : 1, db = isDisplayStore(b.name) ? 0 : 1;
+      return da != db ? da - db : a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+    return list;
+  }
+
+  void _pickCompany(String? id) {
+    setState(() {
+      _companyId = id;
+      final units = _units;
+      _storeId = units.isEmpty ? null : units.first.id; // the Display Unit when there is one
+    });
+  }
+
+  Future<void> _save() async {
+    final name = _name.text.trim();
+    final qty = int.tryParse(_qty.text.trim());
+    final price = parseMoney(_price.text);
+    if (name.isEmpty || _companyId == null || _storeId == null || qty == null || qty < 0) {
+      showMessage(context, 'Fill in the name, company, unit and stock.');
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      final sku = cleanBarcode(widget.code);
+      final prices = Prices(retail: price);
+      final id = await Db.createProduct(
+        companyId: _companyId!,
+        storeId: _storeId!,
+        name: name,
+        sku: sku,
+        prices: prices,
+        quantity: qty,
+        reorderLevel: null,
+        description: '',
+      );
+      if (!mounted) return;
+      Navigator.pop(
+        context,
+        Product(
+          id: id,
+          companyId: _companyId!,
+          storeId: _storeId!,
+          name: name,
+          sku: sku,
+          prices: prices,
+          quantity: qty,
+          description: '',
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+        showError(context, e);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final units = _units;
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+          Text('Not in the inventory yet', style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: 4),
+          Text('Add it now and it goes straight into the basket.', style: TextStyle(color: scheme.onSurfaceVariant)),
+          const SizedBox(height: 16),
+          InputDecorator(
+            decoration: const InputDecoration(labelText: 'Barcode / SKU', prefixIcon: Icon(Icons.qr_code)),
+            child: Text(cleanBarcode(widget.code), style: const TextStyle(fontWeight: FontWeight.w600)),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _name,
+            textCapitalization: TextCapitalization.sentences,
+            decoration: InputDecoration(
+              labelText: 'Product name',
+              prefixIcon: const Icon(Icons.label_outline),
+              helperText: _lookingUp
+                  ? 'Looking up the name…'
+                  : (_source.isNotEmpty ? 'Found in $_source – check it' : 'Not found online – type the name'),
+            ),
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String>(
+            initialValue: _companyId,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Company', prefixIcon: Icon(Icons.business_outlined)),
+            items: [for (final c in widget.companies) DropdownMenuItem(value: c.id, child: Text(c.name))],
+            onChanged: _saving ? null : _pickCompany,
+          ),
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String>(
+            key: ValueKey(_companyId), // new list of units for each company
+            initialValue: _storeId,
+            isExpanded: true,
+            decoration: InputDecoration(
+              labelText: 'Store / unit',
+              prefixIcon: const Icon(Icons.inventory_2_outlined),
+              helperText: _companyId == null
+                  ? 'Choose the company first'
+                  : (units.isEmpty ? 'This company has no storage units yet' : 'The till sells from the Display Unit'),
+            ),
+            items: [for (final s in units) DropdownMenuItem(value: s.id, child: Text(s.name))],
+            onChanged: _saving ? null : (v) => setState(() => _storeId = v),
+          ),
+          const SizedBox(height: 12),
+          Row(children: [
+            Expanded(
+              child: TextField(
+                controller: _qty,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: const InputDecoration(labelText: 'Stock you have', prefixIcon: Icon(Icons.numbers)),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: TextField(
+                controller: _price,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(labelText: 'Retail price', prefixText: 'QAR '),
+              ),
+            ),
+          ]),
+          const SizedBox(height: 20),
+          FilledButton.icon(
+            onPressed: _saving ? null : _save,
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+            icon: const Icon(Icons.add),
+            label: Text(_saving ? 'Adding…' : 'Add to inventory'),
+          ),
+          TextButton(
+            onPressed: _saving ? null : () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+        ]),
+      ),
     );
   }
 }

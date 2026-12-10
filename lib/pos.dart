@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 
 import 'audit.dart';
 import 'auth.dart';
@@ -237,13 +238,16 @@ class Sale {
 
   String get statusLabel => fullyRefunded ? 'Refunded' : (partlyRefunded ? 'Partly refunded' : 'Completed');
 
-  factory Sale.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
-    final d = doc.data() ?? const <String, dynamic>{};
+  factory Sale.fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) =>
+      Sale.fromMap(doc.id, doc.data() ?? const <String, dynamic>{});
+
+  /// From the saved fields (also used right after a sale, without reading it back).
+  factory Sale.fromMap(String id, Map<String, dynamic> d, {DateTime? createdAt}) {
     final ts = d['createdAt'];
     return Sale(
-      id: doc.id,
-      number: (d['number'] as String?) ?? doc.id,
-      createdAt: ts is Timestamp ? ts.toDate() : null,
+      id: id,
+      number: (d['number'] as String?) ?? id,
+      createdAt: ts is Timestamp ? ts.toDate() : createdAt,
       createdByName: (d['createdByName'] as String?) ?? '',
       lines: [
         for (final l in (d['lines'] as List? ?? const []))
@@ -295,8 +299,9 @@ class StockMove {
 class Pos {
   Pos._();
 
-  /// Stock changes of the last sale on this device (shown on the "Sale complete" screen).
-  static List<StockMove> lastStockMoves = const [];
+  /// Stock changes of the last sale on this device, filled in a moment after the sale
+  /// (checked on the server in the background, so the till is ready again straight away).
+  static final ValueNotifier<List<StockMove>> stockCheck = ValueNotifier(const []);
 
   static FirebaseFirestore get _fs => FirebaseFirestore.instance;
   static CollectionReference<Map<String, dynamic>> get col => _fs.collection('sales');
@@ -390,6 +395,7 @@ class Pos {
     if (change != null && change < -0.001) throw StateError('Cash received is less than the cash to pay.');
 
     var beforeQty = <int>[];
+    var saved = <String, dynamic>{};
     final custKey = phoneKey(customerPhone);
     final custRef = custKey.isEmpty ? null : Customers.col.doc(custKey);
     await _fs.runTransaction((tx) async {
@@ -416,7 +422,7 @@ class Pos {
       beforeQty = before;
 
       // 2. Save the sale, take the stock off and record it in the audit.
-      tx.set(saleRef, {
+      saved = {
         'number': number,
         'createdAt': FieldValue.serverTimestamp(),
         'createdBy': me.uid,
@@ -461,7 +467,8 @@ class Pos {
         'refundedTotal': 0,
         'status': 'completed',
         'refunds': const <Map<String, dynamic>>[],
-      });
+      };
+      tx.set(saleRef, saved);
       // Save / update the customer (phone number = who they are).
       if (custRef != null) {
         final name = customerName.trim();
@@ -506,24 +513,30 @@ class Pos {
       }
     });
 
-    // 3. Double-check on the server that the stock really went down.
-    final moves = <StockMove>[];
-    for (var i = 0; i < cart.length; i++) {
-      final l = cart[i];
-      int? actual;
-      try {
-        final p = await _products.doc(l.product.id).get(const GetOptions(source: Source.server));
-        actual = (p.data()?['quantity'] as num?)?.toInt();
-      } catch (_) {
-        actual = null; // offline: can't check now
+    // 3. In the background: double-check on the server that the stock really went down.
+    final pending = [
+      for (var i = 0; i < cart.length; i++)
+        StockMove(cart[i].product.name, cart[i].storeName, i < beforeQty.length ? beforeQty[i] : cart[i].product.quantity,
+            (i < beforeQty.length ? beforeQty[i] : cart[i].product.quantity) - cart[i].qty, null),
+    ];
+    stockCheck.value = pending;
+    () async {
+      final checked = <StockMove>[];
+      for (var i = 0; i < cart.length; i++) {
+        int? actual;
+        try {
+          final p = await _products.doc(cart[i].product.id).get(const GetOptions(source: Source.server));
+          actual = (p.data()?['quantity'] as num?)?.toInt();
+        } catch (_) {
+          actual = null; // offline: can't check now
+        }
+        final m = pending[i];
+        checked.add(StockMove(m.product, m.store, m.before, m.expected, actual));
       }
-      final before = i < beforeQty.length ? beforeQty[i] : l.product.quantity;
-      moves.add(StockMove(l.product.name, l.storeName, before, before - l.qty, actual));
-    }
-    lastStockMoves = moves;
+      stockCheck.value = checked;
+    }();
 
-    final snap = await saleRef.get();
-    return Sale.fromDoc(snap);
+    return Sale.fromMap(saleRef.id, saved, createdAt: DateTime.now());
   }
 
   /// Refunds [qtyByLine] (sale line index → units). Stock goes back to the same products.
