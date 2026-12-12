@@ -121,6 +121,12 @@ service cloud.firestore {
       allow read: if isActive();
       allow delete: if isAdmin();
       allow update: if isTillSale();
+      // Admin changing only the stock (orders, stock moves): no other checks needed, so a
+      // product with an old odd field (e.g. reorder level saved as 5.0) can't block it.
+      allow update: if isAdmin()
+                    && changedOnly(['quantity', 'updatedAt'])
+                    && request.resource.data.quantity is int
+                    && request.resource.data.quantity >= 0;
       allow create, update: if isAdmin() && validName()
                             && request.resource.data.companyId is string
                             && request.resource.data.storeId is string
@@ -135,7 +141,7 @@ service cloud.firestore {
                                     && request.resource.data.retailPrice >= 0))
                             && (!('reorderLevel' in request.resource.data)
                                 || request.resource.data.reorderLevel == null
-                                || (request.resource.data.reorderLevel is int
+                                || (request.resource.data.reorderLevel is number
                                     && request.resource.data.reorderLevel >= 0));
     }
 
