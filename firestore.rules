@@ -50,6 +50,10 @@ service cloud.firestore {
           && request.resource.data.quantity is int
           && request.resource.data.quantity >= 0
           && request.resource.data.quantity < resource.data.quantity
+          // Only a NEW sale id counts (cheap check first, so stock changes by orders/admins
+          // don't look up old sales – a save may only make 20 document lookups in total).
+          && 'lastSaleId' in request.resource.data
+          && request.resource.data.lastSaleId != resource.data.get('lastSaleId', '')
           && existsAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId))
           && getAfter(/databases/$(database)/documents/sales/$(request.resource.data.lastSaleId)).data.createdBy == request.auth.uid;
     }
@@ -120,7 +124,9 @@ service cloud.firestore {
       allow create, update: if isAdmin() && validName()
                             && request.resource.data.companyId is string
                             && request.resource.data.storeId is string
-                            && exists(/databases/$(database)/documents/stores/$(request.resource.data.storeId))
+                            && ((request.method == 'update'
+                                 && request.resource.data.storeId == resource.data.storeId)
+                                || exists(/databases/$(database)/documents/stores/$(request.resource.data.storeId)))
                             && request.resource.data.quantity is int
                             && request.resource.data.quantity >= 0
                             && (!('retailPrice' in request.resource.data)
