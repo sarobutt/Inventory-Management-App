@@ -127,6 +127,79 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
     });
   }
 
+  /// "Batch 6464 ×3, 6469 ×2" (completed) or the batch chosen to take first.
+  String _batchText(OrderLine l) {
+    if (l.taken.isNotEmpty && l.batchPref.isEmpty) {
+      return 'Batch ${Batches.combine(l.taken).map((t) => '${t.code.isEmpty ? t.label : t.code} ×${t.qty}').join(', ')}';
+    }
+    if (l.batchPref.isNotEmpty) return 'Batch ${l.batchPref} first';
+    return 'Batch: the one that expires first';
+  }
+
+  /// Choose which batch this line takes its stock from (applied when the order is
+  /// completed, or when a completed order is saved again).
+  Future<void> _pickBatch(int i) async {
+    final l = _lines[i];
+    List<Batch> batches = const [];
+    try {
+      final all = await Db.watchProducts(storeId: l.storeId).first;
+      batches = all.where((p) => p.id == l.productId).firstOrNull?.batches ?? const [];
+    } catch (_) {}
+    // A completed order's own units are still "in" its batches for this choice.
+    batches = Batches.add(batches, l.taken);
+    if (!mounted) return;
+    if (batches.isEmpty) {
+      showMessage(context, '"${l.productName}" has no batches in ${l.storeName}. Add them in the product.');
+      return;
+    }
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+            child: Text('Which batch for this order?', style: Theme.of(ctx).textTheme.titleMedium),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Text('${l.productName} · ${l.quantity} units', maxLines: 2, overflow: TextOverflow.ellipsis),
+          ),
+          ListTile(
+            leading: Icon(l.batchPref.isEmpty ? Icons.radio_button_checked : Icons.radio_button_off),
+            title: const Text('Automatic'),
+            subtitle: const Text('The batch that expires first'),
+            onTap: () => Navigator.pop(ctx, ''),
+          ),
+          for (final b in batches)
+            ListTile(
+              leading: Icon(l.batchPref.toUpperCase() == b.code.toUpperCase() && b.code.isNotEmpty
+                  ? Icons.radio_button_checked
+                  : Icons.radio_button_off),
+              title: Text(b.code.isEmpty ? 'No code' : b.code, style: const TextStyle(fontWeight: FontWeight.w600)),
+              subtitle: Text(b.expiry == null ? 'No expiry date' : 'Expires ${formatDate(b.expiry)}'),
+              trailing: Text('${b.qty} available'),
+              enabled: b.code.isNotEmpty,
+              onTap: () => Navigator.pop(ctx, b.code),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+            child: Text('If the chosen batch has fewer units, the rest comes from the next batch.',
+                style: TextStyle(fontSize: 12.5, color: Theme.of(ctx).colorScheme.onSurfaceVariant)),
+          ),
+        ]),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _lines[i] = _lines[i].withBatchPref(picked);
+      _linesChanged();
+    });
+    if (_status == OrderStatus.completed && mounted) {
+      showMessage(context, 'Tap "Save changes" to take the stock from this batch.');
+    }
+  }
+
   void _removeLine(int i) => setState(() {
         _lines = [..._lines]..removeAt(i);
         _linesChanged();
@@ -348,11 +421,12 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
       return;
     }
     if (!mounted) return;
-    final prices = await Navigator.push<List<double?>>(
+    final edits = await Navigator.push<(List<double?>, List<(String?, DateTime?)>)>(
       context,
       MaterialPageRoute(fullscreenDialog: true, builder: (_) => _DocPricesScreen(type: type, lines: details)),
     );
-    if (prices == null || !mounted) return;
+    if (edits == null || !mounted) return;
+    final (prices, docBatches) = edits;
     double? typed(int i) {
       final entered = prices[i];
       final def = defaultDocPrice(type, details[i]);
@@ -364,10 +438,16 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
     setState(() {
       _lines = [
         for (var i = 0; i < _lines.length; i++)
-          _lines[i].withDocPrices(
-            poPrice: type == OrderDocType.purchaseOrder ? typed(i) : _lines[i].poPrice,
-            dnPrice: type != OrderDocType.purchaseOrder ? typed(i) : _lines[i].dnPrice, // shared by delivery note & invoice
-          ),
+          () {
+            final withPrices = _lines[i].withDocPrices(
+              poPrice: type == OrderDocType.purchaseOrder ? typed(i) : _lines[i].poPrice,
+              dnPrice: type != OrderDocType.purchaseOrder ? typed(i) : _lines[i].dnPrice, // shared by delivery note & invoice
+            );
+            // Batch / expiry typed in for the delivery note & invoice (shared by both).
+            if (type == OrderDocType.purchaseOrder || i >= docBatches.length) return withPrices;
+            final (code, expiry) = docBatches[i];
+            return withPrices.withDocBatch(code, expiry);
+          }(),
       ];
     });
     if (!_isNew) {
@@ -381,7 +461,7 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
         if (mounted) showError(context, e);
       }
     } else if (mounted) {
-      showMessage(context, 'Tap Save to keep these prices with the order.');
+      showMessage(context, 'Tap Save to keep these prices and batches with the order.');
     }
     if (!mounted) return;
 
@@ -568,10 +648,31 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
                   margin: const EdgeInsets.only(bottom: 8),
                   child: ListTile(
                     title: Text(_lines[i].productName, style: const TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: Text(
-                      'From ${_lines[i].storeName}${_lines[i].sku.isNotEmpty ? ' · SKU ${_lines[i].sku}' : ''}\n'
-                      '${_lines[i].quantity} × ${money(_lines[i].unitPrice)} = ${money(_lines[i].total)}',
-                    ),
+                    subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(
+                        'From ${_lines[i].storeName}${_lines[i].sku.isNotEmpty ? ' · SKU ${_lines[i].sku}' : ''}\n'
+                        '${_lines[i].quantity} × ${money(_lines[i].unitPrice)} = ${money(_lines[i].total)}',
+                      ),
+                      InkWell(
+                        onTap: _linesEditable ? () => _pickBatch(i) : null,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Row(children: [
+                            Icon(Icons.qr_code_2, size: 14, color: scheme.onSurfaceVariant),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(_batchText(_lines[i]),
+                                  overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+                            ),
+                            if (_linesEditable) ...[
+                              const SizedBox(width: 6),
+                              Text('change',
+                                  style: TextStyle(fontSize: 12.5, color: scheme.primary, fontWeight: FontWeight.w600)),
+                            ],
+                          ]),
+                        ),
+                      ),
+                    ]),
                     isThreeLine: true,
                     onTap: _linesEditable ? () => _editLine(i) : null,
                     trailing: _linesEditable
@@ -1030,6 +1131,82 @@ class _DocPricesScreenState extends State<_DocPricesScreen> {
       TextEditingController(text: docUnitPrice(widget.type, l)?.toStringAsFixed(2) ?? ''),
   ];
 
+  // Batch / expiry typed in by hand per line (both null = automatic from the batches).
+  late final List<(String?, DateTime?)> _batches = [
+    for (final l in widget.lines)
+      l.manual ? ((l.parts.isEmpty ? '' : l.parts.first.code), (l.parts.isEmpty ? null : l.parts.first.expiry)) : (null, null),
+  ];
+
+  String _batchLabel(int i) {
+    final (code, expiry) = _batches[i];
+    if (code == null && expiry == null) return widget.lines[i].batchText;
+    return BatchTake(code ?? '', expiry, widget.lines[i].quantity).label;
+  }
+
+  Future<void> _editBatch(int i) async {
+    final l = widget.lines[i];
+    final (code0, exp0) = _batches[i];
+    final auto = code0 == null && exp0 == null;
+    final codeCtrl = TextEditingController(text: auto ? (l.parts.length == 1 ? l.parts.first.code : '') : (code0 ?? ''));
+    DateTime? expiry = auto ? (l.parts.length == 1 ? l.parts.first.expiry : null) : exp0;
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: Text(l.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Batch and expiry printed on the delivery note and invoice for these ${l.quantity} units.',
+                style: TextStyle(fontSize: 13, color: Theme.of(ctx).colorScheme.onSurfaceVariant)),
+            const SizedBox(height: 12),
+            TextField(
+              controller: codeCtrl,
+              autofocus: true,
+              textCapitalization: TextCapitalization.characters,
+              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9\-/.]'))],
+              decoration: const InputDecoration(labelText: 'Batch code'),
+            ),
+            const SizedBox(height: 12),
+            InkWell(
+              onTap: () async {
+                final now = DateTime.now();
+                final picked = await showDatePicker(
+                  context: ctx,
+                  initialDate: expiry ?? DateTime(now.year + 1, now.month, now.day),
+                  firstDate: DateTime(now.year - 5),
+                  lastDate: DateTime(now.year + 20),
+                  helpText: 'Expiry date',
+                );
+                if (picked != null) setD(() => expiry = picked);
+              },
+              child: InputDecorator(
+                decoration: InputDecoration(
+                  labelText: 'Expiry date',
+                  suffixIcon: expiry == null
+                      ? null
+                      : IconButton(icon: const Icon(Icons.clear), onPressed: () => setD(() => expiry = null)),
+                ),
+                child: Text(expiry == null ? 'Tap to choose' : formatDate(expiry)),
+              ),
+            ),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, 'auto'), child: const Text('Automatic')),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, 'save'), child: const Text('Use this')),
+          ],
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      if (result == 'auto' || (codeCtrl.text.trim().isEmpty && expiry == null)) {
+        _batches[i] = (null, null);
+      } else {
+        _batches[i] = (codeCtrl.text.trim().toUpperCase(), expiry);
+      }
+    });
+  }
+
   @override
   void dispose() {
     for (final c in _ctrls) {
@@ -1067,7 +1244,7 @@ class _DocPricesScreenState extends State<_DocPricesScreen> {
             padding: const EdgeInsets.only(right: 8),
             child: FilledButton(
               onPressed: _valid
-                  ? () => Navigator.pop(context, [for (var i = 0; i < _ctrls.length; i++) _value(i)])
+                  ? () => Navigator.pop(context, ([for (var i = 0; i < _ctrls.length; i++) _value(i)], _batches))
                   : null,
               child: const Text('Continue'),
             ),
@@ -1079,7 +1256,8 @@ class _DocPricesScreenState extends State<_DocPricesScreen> {
         children: [
           Text(
             'Unit prices start as the ${isPo ? 'retail' : 'order\'s'} price. Change any of them for this '
-            '${isPo ? 'purchase order' : 'delivery note'}; the product’s own prices are not changed.',
+            '${isPo ? 'purchase order' : 'delivery note'}; the product’s own prices are not changed.'
+            '${isPo ? '' : ' Tap "Batch" on a line to change the batch code or expiry date printed on it.'}',
             style: TextStyle(color: scheme.onSurfaceVariant),
           ),
           const SizedBox(height: 12),
@@ -1099,6 +1277,25 @@ class _DocPricesScreenState extends State<_DocPricesScreen> {
                     ].join(' · '),
                     style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13),
                   ),
+                  if (!isPo)
+                    InkWell(
+                      onTap: () => _editBatch(i),
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Row(children: [
+                          Icon(Icons.qr_code_2, size: 16, color: scheme.onSurfaceVariant),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Batch: ${_batchLabel(i)}'
+                              '${_batches[i].$1 != null || _batches[i].$2 != null ? ' (typed in)' : ''}',
+                              style: const TextStyle(fontSize: 13),
+                            ),
+                          ),
+                          Text('Edit', style: TextStyle(color: scheme.primary, fontWeight: FontWeight.w600)),
+                        ]),
+                      ),
+                    ),
                   const SizedBox(height: 8),
                   Row(children: [
                     Expanded(

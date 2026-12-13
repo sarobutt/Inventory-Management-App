@@ -47,8 +47,28 @@ class DocLine {
   final DateTime? expiry;
   final double? poPrice; // typed in by hand (null = retail)
   final double? dnPrice; // typed in by hand (null = wholesale)
+
+  /// The units per batch (one row each on the delivery note / invoice).
+  final List<BatchTake> parts;
+
+  /// True when the batch / expiry was typed in by hand for the documents.
+  final bool manual;
   const DocLine(this.name, this.barcode, this.quantity, this.retail, this.wholesale, this.batch, this.expiry,
-      {this.poPrice, this.dnPrice});
+      {this.poPrice, this.dnPrice, this.parts = const [], this.manual = false});
+
+  /// "6464 · exp 01/03/2027 ×3, 6469 · exp …" for screens.
+  String get batchText => parts.isEmpty
+      ? 'No batch'
+      : parts.map((p) => '${p.label}${parts.length > 1 ? ' ×${p.qty}' : ''}').join(', ');
+
+  /// One row per batch for the printouts (same product, prices and barcode).
+  List<DocLine> get rows => parts.length <= 1
+      ? [this]
+      : [
+          for (final p in parts)
+            DocLine(name, barcode, p.qty, retail, wholesale, p.code, p.expiry,
+                poPrice: poPrice, dnPrice: dnPrice, parts: [p], manual: manual),
+        ];
 }
 
 /// The price a document uses before anything is typed in: retail (PO) or wholesale (DN).
@@ -64,7 +84,6 @@ double? docUnitPrice(OrderDocType t, DocLine l) =>
 /// details of the same barcode in other units are NOT used. Prices saved with the line are kept.
 Future<List<DocLine>> docLines(PurchaseOrder o) async {
   final fs = FirebaseFirestore.instance;
-  DateTime? date(Object? v) => v is Timestamp ? v.toDate().toLocal() : null;
   double? n(Object? v) => (v as num?)?.toDouble();
 
   // 1. The products themselves (current batch / expiry / retail price).
@@ -82,8 +101,31 @@ Future<List<DocLine>> docLines(PurchaseOrder o) async {
     for (final l in o.lines)
       () {
         final own = products[l.productId];
-        final ownBatch = (own?['batchCode'] as String?) ?? '';
         final currentSku = ((own?['sku'] as String?) ?? '').trim();
+        // Which batches: typed in by hand > taken when the order was completed > what the
+        // order would take now (draft) > the details copied when the line was added.
+        List<BatchTake> parts;
+        if (l.hasDocBatch) {
+          parts = [BatchTake((l.docBatch ?? '').trim(), l.docExpiry, l.quantity)];
+        } else if (l.taken.isNotEmpty) {
+          parts = Batches.combine(l.taken);
+        } else if (own != null) {
+          final (_, t) = Batches.take(Batches.fromProductData(own), l.quantity, prefer: l.batchPref);
+          parts = Batches.combine(t);
+        } else {
+          parts = [];
+        }
+        final rest = l.quantity - parts.fold<int>(0, (a, p) => a + p.qty);
+        if (rest > 0) {
+          parts = [
+            ...parts,
+            parts.isEmpty && (l.batchCode.isNotEmpty || l.expiryDate != null)
+                ? BatchTake(l.batchCode, l.expiryDate, rest)
+                : BatchTake('', null, rest),
+          ];
+        }
+        if (parts.length > 1) parts = [for (final p in parts) if (p.qty > 0) p];
+        final first = parts.isEmpty ? null : parts.first;
         return DocLine(
           l.productName,
           currentSku.isNotEmpty ? currentSku : l.sku, // the barcode as it is on the product now
@@ -92,10 +134,12 @@ Future<List<DocLine>> docLines(PurchaseOrder o) async {
           // Delivery note / invoice price = the order's own unit price (starts as the wholesale
           // price and can be changed on the order), unless a different price was typed for the note.
           l.unitPrice,
-          ownBatch.isNotEmpty ? ownBatch : l.batchCode,
-          date(own?['expiryDate']) ?? l.expiryDate,
+          first?.code ?? '',
+          first?.expiry,
           poPrice: l.poPrice,
           dnPrice: l.dnPrice,
+          parts: parts,
+          manual: l.hasDocBatch,
         );
       }(),
   ];
@@ -140,7 +184,9 @@ pw.Widget _barcode(String code) {
 }
 
 Future<Uint8List> buildOrderDocPdf(PurchaseOrder o, OrderDocType type, {DateTime? date}) async {
-  final lines = await docLines(o);
+  final all = await docLines(o);
+  // Delivery note / invoice: one row per batch.
+  final lines = type == OrderDocType.purchaseOrder ? all : [for (final l in all) ...l.rows];
   pw.ThemeData? theme;
   try {
     theme = pw.ThemeData.withFont(
@@ -365,8 +411,9 @@ Future<Uint8List> buildOrderDocPdf(PurchaseOrder o, OrderDocType type, {DateTime
 
 /// The same document as a spreadsheet.
 Future<Uint8List> buildOrderDocXlsx(PurchaseOrder o, OrderDocType type, {DateTime? date}) async {
-  final lines = await docLines(o);
   final isDn = type != OrderDocType.purchaseOrder; // delivery note or invoice
+  final all = await docLines(o);
+  final lines = isDn ? [for (final l in all) ...l.rows] : all;
   final when = date ?? o.createdAt ?? DateTime.now();
   final head = [
     'Product',

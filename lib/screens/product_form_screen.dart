@@ -45,8 +45,9 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
   late final _quantity = TextEditingController(text: '${widget.product?.quantity ?? 0}');
   late final _reorder = TextEditingController(text: widget.product?.reorderLevel?.toString() ?? '');
   late final _description = TextEditingController(text: widget.product?.description ?? '');
-  late final _batch = TextEditingController(text: widget.product?.batchCode ?? '');
-  late DateTime? _expiry = widget.product?.expiryDate;
+  // Batches in this storage unit (code, expiry, units). The stock follows them: adding a
+  // batch adds its units, changing a batch's units changes the stock by the same amount.
+  late final List<Batch> _batches = [...?widget.product?.batches];
   bool _saving = false;
 
   // Product photo: the saved one, a newly taken/chosen one, or marked for removal.
@@ -147,7 +148,6 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
     _quantity.dispose();
     _reorder.dispose();
     _description.dispose();
-    _batch.dispose();
     super.dispose();
   }
 
@@ -189,16 +189,196 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
     return false;
   }
 
-  Future<void> _pickExpiry() async {
-    final now = DateTime.now();
-    final picked = await showDatePicker(
+  int get _stock => int.tryParse(_quantity.text.trim()) ?? 0;
+
+  /// Add a batch (i == null) or change one. Returns nothing; updates the list and the stock.
+  Future<void> _editBatch([int? i]) async {
+    final old = i == null ? null : _batches[i];
+    final code = TextEditingController(text: old?.code ?? '');
+    final qty = TextEditingController(text: old == null ? '' : '${old.qty}');
+    DateTime? expiry = old?.expiry;
+    final formKey = GlobalKey<FormState>();
+    final result = await showDialog<Object>(
       context: context,
-      initialDate: _expiry ?? DateTime(now.year + 1, now.month, now.day),
-      firstDate: DateTime(now.year - 5),
-      lastDate: DateTime(now.year + 20),
-      helpText: 'Expiry date',
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: Text(old == null ? 'Add a batch' : 'Batch ${old.label}'),
+          content: Form(
+            key: formKey,
+            child: SingleChildScrollView(
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                TextFormField(
+                  controller: code,
+                  autofocus: old == null,
+                  textCapitalization: TextCapitalization.characters,
+                  inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9\-/.]'))],
+                  decoration: const InputDecoration(labelText: 'Batch code', hintText: 'e.g. 6469'),
+                  validator: (v) {
+                    final t = (v ?? '').trim();
+                    if (t.isEmpty) return expiry == null ? 'Enter a batch code or an expiry date' : null;
+                    return batchCodePattern.hasMatch(t) ? null : 'Use letters and numbers only';
+                  },
+                ),
+                const SizedBox(height: 12),
+                InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: () async {
+                    final now = DateTime.now();
+                    final picked = await showDatePicker(
+                      context: ctx,
+                      initialDate: expiry ?? DateTime(now.year + 1, now.month, now.day),
+                      firstDate: DateTime(now.year - 5),
+                      lastDate: DateTime(now.year + 20),
+                      helpText: 'Expiry date',
+                    );
+                    if (picked != null) setD(() => expiry = picked);
+                  },
+                  child: InputDecorator(
+                    decoration: InputDecoration(
+                      labelText: 'Expiry date',
+                      prefixIcon: const Icon(Icons.event_outlined),
+                      suffixIcon: expiry == null
+                          ? null
+                          : IconButton(icon: const Icon(Icons.clear), onPressed: () => setD(() => expiry = null)),
+                    ),
+                    child: Text(expiry == null ? 'Tap to choose' : formatDate(expiry)),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: qty,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  decoration: InputDecoration(
+                    labelText: 'Units of this batch',
+                    helperText: old == null ? 'Added to the stock' : 'The stock changes by the difference',
+                  ),
+                  validator: (v) => (int.tryParse((v ?? '').trim()) ?? 0) <= 0 ? 'Enter how many units' : null,
+                ),
+              ]),
+            ),
+          ),
+          actions: [
+            if (old != null)
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, 'delete'),
+                style: TextButton.styleFrom(foregroundColor: Theme.of(ctx).colorScheme.error),
+                child: const Text('Remove batch'),
+              ),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () {
+                if (formKey.currentState!.validate()) Navigator.pop(ctx, 'save');
+              },
+              child: Text(old == null ? 'Add' : 'Save'),
+            ),
+          ],
+        ),
+      ),
     );
-    if (picked != null && mounted) setState(() => _expiry = picked);
+    if (!mounted || result == null) return;
+    if (result == 'delete' && i != null && old != null) {
+      final keepUnits = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Remove batch ${old.label}?'),
+          content: Text('What about its ${old.qty} units?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Keep them (no batch)')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Take them off the stock')),
+          ],
+        ),
+      );
+      if (keepUnits == null || !mounted) return;
+      setState(() {
+        _batches.removeAt(i);
+        if (!keepUnits) _quantity.text = '${(_stock - old.qty).clamp(0, 1 << 31)}';
+      });
+      return;
+    }
+    final n = int.tryParse(qty.text.trim()) ?? 0;
+    final b = Batch(code.text.trim().toUpperCase(), expiry, n);
+    setState(() {
+      if (i == null) {
+        _batches.add(b);
+        _quantity.text = '${_stock + n}';
+      } else {
+        _batches[i] = b;
+        _quantity.text = '${(_stock + n - (old?.qty ?? 0)).clamp(0, 1 << 31)}';
+      }
+      final merged = Batches.add(const [], _batches.map((x) => BatchTake(x.code, x.expiry, x.qty)));
+      _batches
+        ..clear()
+        ..addAll(merged);
+    });
+  }
+
+  Widget _batchSection(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final inBatches = Batches.total(_batches);
+    final noBatch = _stock - inBatches;
+    final today = DateTime.now();
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(children: [
+            const Icon(Icons.qr_code_2, size: 20),
+            const SizedBox(width: 8),
+            Expanded(child: Text('Batches & expiry', style: Theme.of(context).textTheme.titleSmall)),
+            TextButton.icon(
+              onPressed: _saving ? null : () => _editBatch(),
+              icon: const Icon(Icons.add),
+              label: const Text('Add batch'),
+            ),
+          ]),
+          if (_batches.isEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(28, 0, 8, 8),
+              child: Text('No batches yet. Add one for each delivery (batch code, expiry, units).',
+                  style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13)),
+            ),
+          for (var i = 0; i < _batches.length; i++)
+            ListTile(
+              dense: true,
+              contentPadding: const EdgeInsets.only(left: 28, right: 4),
+              title: Text(_batches[i].code.isEmpty ? 'No code' : _batches[i].code,
+                  style: const TextStyle(fontWeight: FontWeight.w600)),
+              subtitle: Text(
+                _batches[i].expiry == null ? 'No expiry date' : 'Expires ${formatDate(_batches[i].expiry)}',
+                style: TextStyle(
+                  color: _batches[i].expiry != null &&
+                          _batches[i].expiry!.isBefore(DateTime(today.year, today.month, today.day))
+                      ? scheme.error
+                      : null,
+                ),
+              ),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                if (i == 0 && _batches.length > 1)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: Chip(label: const Text('Sold first'), visualDensity: VisualDensity.compact),
+                  ),
+                Text('${_batches[i].qty}', style: Theme.of(context).textTheme.titleMedium),
+                const Icon(Icons.chevron_right),
+              ]),
+              onTap: _saving ? null : () => _editBatch(i),
+            ),
+          if (_batches.isNotEmpty && noBatch != 0)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(28, 4, 12, 4),
+              child: Text(
+                noBatch > 0
+                    ? '$noBatch unit${noBatch == 1 ? '' : 's'} with no batch'
+                    : 'The stock ($_stock) is less than the batches ($inBatches): '
+                        '${-noBatch} will come off the batch that expires first when you save.',
+                style: TextStyle(fontSize: 13, color: noBatch > 0 ? scheme.onSurfaceVariant : scheme.error),
+              ),
+            ),
+        ]),
+      ),
+    );
   }
 
   Future<void> _save() async {
@@ -243,8 +423,7 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
           previousQuantity: widget.product!.quantity,
           reorderLevel: reorderLevel,
           description: description,
-          batchCode: _batch.text.trim(),
-          expiryDate: _expiry,
+          batches: _batches,
         );
       } else {
         productId = await Db.createProduct(
@@ -256,8 +435,7 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
           quantity: quantity,
           reorderLevel: reorderLevel,
           description: description,
-          batchCode: _batch.text.trim(),
-          expiryDate: _expiry,
+          batches: _batches,
         );
       }
       if (_newPhoto != null) {
@@ -551,6 +729,7 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
                       prefixIcon: IconButton(icon: const Icon(Icons.remove), onPressed: () => _step(-1)),
                       suffixIcon: IconButton(icon: const Icon(Icons.add), onPressed: () => _step(1)),
                     ),
+                    onChanged: (_) => setState(() {}), // the batches section shows units with no batch
                     validator: (v) => int.tryParse((v ?? '').trim()) == null ? 'Enter a number' : null,
                   ),
                 ),
@@ -572,44 +751,7 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
               ),
             ),
             const SizedBox(height: 16),
-            TextFormField(
-              controller: _batch,
-              textCapitalization: TextCapitalization.characters,
-              inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9\-/.]'))],
-              decoration: const InputDecoration(
-                labelText: 'Batch code',
-                hintText: 'Optional, e.g. B2311A',
-                helperText: 'For the stock in this storage unit only',
-                prefixIcon: Icon(Icons.qr_code_2),
-              ),
-              validator: (v) {
-                final t = (v ?? '').trim();
-                if (t.isEmpty) return null;
-                return batchCodePattern.hasMatch(t) ? null : 'Use letters and numbers only';
-              },
-            ),
-            const SizedBox(height: 16),
-            InkWell(
-              borderRadius: BorderRadius.circular(8),
-              onTap: _pickExpiry,
-              child: InputDecorator(
-                decoration: InputDecoration(
-                  labelText: 'Expiry date',
-                  prefixIcon: const Icon(Icons.event_outlined),
-                  suffixIcon: _expiry == null
-                      ? null
-                      : IconButton(
-                          tooltip: 'Remove expiry date',
-                          icon: const Icon(Icons.clear),
-                          onPressed: () => setState(() => _expiry = null),
-                        ),
-                ),
-                child: Text(
-                  _expiry == null ? 'Optional – tap to choose' : formatDate(_expiry),
-                  style: _expiry == null ? TextStyle(color: Theme.of(context).hintColor) : null,
-                ),
-              ),
-            ),
+            _batchSection(context),
             const SizedBox(height: 16),
             TextFormField(
               controller: _description,

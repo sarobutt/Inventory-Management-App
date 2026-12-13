@@ -58,6 +58,9 @@ class CartLine {
   int qty;
   double unitPrice;
   final double originalPrice; // the product's price when added (to show a price change)
+
+  /// Batch the customer has (code); null = the one that expires first.
+  String? batch;
   CartLine(this.product, {required this.storeName, required this.companyName, this.qty = 1, required this.unitPrice})
       : originalPrice = unitPrice;
   double get total => unitPrice * qty;
@@ -79,6 +82,9 @@ class SaleLine {
   /// The normal price when it was changed at the till (null = not changed).
   final double? originalPrice;
 
+  /// Which batches the units came from (empty for products without batches).
+  final List<BatchTake> batches;
+
   const SaleLine({
     required this.productId,
     required this.name,
@@ -91,6 +97,7 @@ class SaleLine {
     required this.unitPrice,
     this.refundedQty = 0,
     this.originalPrice,
+    this.batches = const [],
   });
 
   double get total => unitPrice * qty;
@@ -108,6 +115,7 @@ class SaleLine {
         'unitPrice': unitPrice,
         'refundedQty': refundedQty,
         if (originalPrice != null) 'originalPrice': originalPrice,
+        if (batches.isNotEmpty) 'batches': [for (final b in batches) b.toMap()],
       };
 
   factory SaleLine.fromMap(Map<String, dynamic> d) => SaleLine(
@@ -122,6 +130,7 @@ class SaleLine {
         unitPrice: (d['unitPrice'] as num?)?.toDouble() ?? 0,
         refundedQty: (d['refundedQty'] as num?)?.toInt() ?? 0,
         originalPrice: (d['originalPrice'] as num?)?.toDouble(),
+        batches: BatchTake.listFrom(d['batches']),
       );
 
   SaleLine withRefunded(int refunded) => SaleLine(
@@ -136,6 +145,7 @@ class SaleLine {
         unitPrice: unitPrice,
         refundedQty: refunded,
         originalPrice: originalPrice,
+        batches: batches,
       );
 }
 
@@ -420,6 +430,16 @@ class Pos {
         before.add(qty);
       }
       beforeQty = before;
+      // Batches: the one the customer has first (if chosen), then the one that expires first.
+      final batchLeft = <List<Batch>>[];
+      final batchTaken = <List<BatchTake>>[];
+      for (var i = 0; i < cart.length; i++) {
+        final (left, taken) = Batches.take(
+            Batches.fromProductData(snaps[i].data() ?? const <String, dynamic>{}), cart[i].qty,
+            prefer: cart[i].batch);
+        batchLeft.add(left);
+        batchTaken.add(taken);
+      }
 
       // 2. Save the sale, take the stock off and record it in the audit.
       saved = {
@@ -428,7 +448,7 @@ class Pos {
         'createdBy': me.uid,
         'createdByName': _meName(),
         'lines': [
-          for (final l in cart)
+          for (final (i, l) in cart.indexed)
             SaleLine(
               productId: l.product.id,
               name: l.product.name,
@@ -440,6 +460,7 @@ class Pos {
               qty: l.qty,
               unitPrice: l.unitPrice,
               originalPrice: l.priceChanged ? l.originalPrice : null,
+              batches: batchTaken[i],
             ).toMap(),
         ],
         'subtotal': subtotal,
@@ -492,6 +513,7 @@ class Pos {
         final after = before[i] - l.qty;
         tx.update(_products.doc(l.product.id), {
           'quantity': after,
+          ...Batches.fields(batchLeft[i], after),
           'updatedAt': FieldValue.serverTimestamp(),
           'lastSaleId': saleRef.id,
         });
@@ -507,7 +529,7 @@ class Pos {
             place: PlaceNames(l.storeName, l.companyName),
             before: before[i],
             after: after,
-            note: 'Till sale $number',
+            note: 'Till sale $number${batchTaken[i].isEmpty ? '' : ' – batch ${batchTaken[i].map((t) => '${t.code.isEmpty ? t.label : t.code} ×${t.qty}').join(', ')}'}',
           ),
         );
       }
@@ -583,8 +605,19 @@ class Pos {
         final snap = productSnaps[i];
         if (snap != null && snap.exists) {
           final before = (snap.data()?['quantity'] as num?)?.toInt() ?? 0;
+          // Back into the batches they came from (the last-taken batch first).
+          final back = <BatchTake>[];
+          var left = n;
+          for (final t in line.batches.reversed) {
+            if (left <= 0) break;
+            final k = t.qty < left ? t.qty : left;
+            back.add(BatchTake(t.code, t.expiry, k));
+            left -= k;
+          }
+          final batches = Batches.add(Batches.fromProductData(snap.data() ?? const <String, dynamic>{}), back);
           tx.update(snap.reference, {
             'quantity': before + n,
+            ...Batches.fields(batches, before + n),
             'updatedAt': FieldValue.serverTimestamp(),
             'lastSaleId': sale.id,
           });

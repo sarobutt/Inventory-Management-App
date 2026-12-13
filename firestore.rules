@@ -46,7 +46,7 @@ service cloud.firestore {
     // with a sale record they are creating in the same step (so every change is traceable).
     function isTillSale() {
       return isActive()
-          && changedOnly(['quantity', 'updatedAt', 'lastSaleId'])
+          && changedOnly(['quantity', 'updatedAt', 'lastSaleId', 'batches', 'batchCode', 'expiryDate'])
           && request.resource.data.quantity is int
           && request.resource.data.quantity >= 0
           && request.resource.data.quantity < resource.data.quantity
@@ -121,10 +121,11 @@ service cloud.firestore {
       allow read: if isActive();
       allow delete: if isAdmin();
       allow update: if isTillSale();
-      // Admin changing only the stock (orders, stock moves): no other checks needed, so a
-      // product with an old odd field (e.g. reorder level saved as 5.0) can't block it.
+      // Admin changing only the stock and its batches (orders, stock moves, refunds): no other
+      // checks needed, so a product with an old odd field (e.g. reorder level saved as 5.0)
+      // can't block it.
       allow update: if isAdmin()
-                    && changedOnly(['quantity', 'updatedAt'])
+                    && changedOnly(['quantity', 'updatedAt', 'lastSaleId', 'batches', 'batchCode', 'expiryDate'])
                     && request.resource.data.quantity is int
                     && request.resource.data.quantity >= 0;
       allow create, update: if isAdmin() && validName()

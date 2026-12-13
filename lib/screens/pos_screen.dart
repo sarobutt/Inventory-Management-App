@@ -355,6 +355,75 @@ class _PosScreenState extends State<PosScreen> {
     });
   }
 
+  List<Batch> _batchesOf(CartLine l) => (_live[l.product.id] ?? l.product).batches;
+
+  /// "Batch 6464 · exp 01/03/2027 · change" under a basket line (products with batches).
+  Widget _batchLine(CartLine l, ColorScheme scheme) {
+    final batches = _batchesOf(l);
+    if (batches.isEmpty) return const SizedBox.shrink();
+    final i = l.batch == null ? -1 : batches.indexWhere((b) => b.code.toUpperCase() == l.batch!.toUpperCase());
+    final b = i >= 0 ? batches[i] : batches.first;
+    final more = l.qty > b.qty ? ' + next batch' : '';
+    return InkWell(
+      onTap: batches.length > 1 ? () => _pickBatch(l) : null,
+      child: Padding(
+        padding: const EdgeInsets.only(top: 2),
+        child: Row(children: [
+          Icon(Icons.qr_code_2, size: 14, color: scheme.onSurfaceVariant),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              'Batch ${b.label}$more',
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12.5, color: b.expiry != null && b.expiry!.isBefore(DateTime.now()) ? scheme.error : scheme.onSurfaceVariant),
+            ),
+          ),
+          if (batches.length > 1) ...[
+            const SizedBox(width: 6),
+            Text('change', style: TextStyle(fontSize: 12.5, color: scheme.primary, fontWeight: FontWeight.w600)),
+          ],
+        ]),
+      ),
+    );
+  }
+
+  /// The customer's box has another batch: choose it (one tap).
+  Future<void> _pickBatch(CartLine l) async {
+    final batches = _batchesOf(l);
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      useSafeArea: true,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+            child: Text('Which batch is on the box?', style: Theme.of(ctx).textTheme.titleMedium),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Text(l.product.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+          ),
+          for (final (i, b) in batches.indexed)
+            ListTile(
+              leading: Icon((l.batch ?? batches.first.code).toUpperCase() == b.code.toUpperCase()
+                  ? Icons.radio_button_checked
+                  : Icons.radio_button_off),
+              title: Text(b.code.isEmpty ? 'No code' : b.code, style: const TextStyle(fontWeight: FontWeight.w600)),
+              subtitle: Text([
+                if (b.expiry != null) 'Expires ${formatDate(b.expiry)}',
+                if (i == 0) 'sold first',
+              ].join(' · ')),
+              trailing: Text('${b.qty} left'),
+              onTap: () => Navigator.pop(ctx, b.code),
+            ),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    setState(() => l.batch = picked == batches.first.code ? null : picked);
+  }
+
   Future<void> _checkout() async {
     if (_cart.isEmpty) return;
     // Re-check against the latest stock on screen (the sale itself checks the live stock too).
@@ -591,6 +660,7 @@ class _PosScreenState extends State<PosScreen> {
                                     Icon(Icons.edit_outlined, size: 14, color: scheme.onSurfaceVariant),
                                   ],
                                 ]),
+                                _batchLine(l, scheme),
                               ]),
                             ),
                           ),

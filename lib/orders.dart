@@ -5,6 +5,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'audit.dart';
 import 'auth.dart';
+import 'batches.dart';
 
 // =====================================================================
 //  Purchase orders: an external customer buys products from us.
@@ -65,6 +66,17 @@ class OrderLine {
   final double? poPrice;
   final double? dnPrice;
 
+  /// Batch to take the stock from first (code); '' = the one that expires first.
+  final String batchPref;
+
+  /// Batches the stock actually came from (filled in when the order is completed).
+  final List<BatchTake> taken;
+
+  /// Batch code / expiry typed in by hand for the delivery note and invoice
+  /// (null = shown automatically from the batches).
+  final String? docBatch;
+  final DateTime? docExpiry;
+
   const OrderLine({
     required this.productId,
     required this.productName,
@@ -80,38 +92,25 @@ class OrderLine {
     this.expiryDate,
     this.poPrice,
     this.dnPrice,
+    this.batchPref = '',
+    this.taken = const [],
+    this.docBatch,
+    this.docExpiry,
   });
 
-  /// The same line with the hand-typed document prices replaced.
-  OrderLine withDocPrices({required double? poPrice, required double? dnPrice}) => OrderLine(
-        productId: productId,
-        productName: productName,
-        sku: sku,
-        storeId: storeId,
-        storeName: storeName,
-        companyId: companyId,
-        quantity: quantity,
-        unitPrice: unitPrice,
-        retailPrice: retailPrice,
-        wholesalePrice: wholesalePrice,
-        batchCode: batchCode,
-        expiryDate: expiryDate,
-        poPrice: poPrice,
-        dnPrice: dnPrice,
-      );
-
-  double get total => unitPrice * quantity;
-
-  /// True when the product details for printouts were saved with the line.
-  bool get hasProductDetails => retailPrice != null || wholesalePrice != null || batchCode.isNotEmpty || expiryDate != null;
-
-  OrderLine copyWith({
+  OrderLine _copy({
     int? quantity,
     double? unitPrice,
     double? retailPrice,
     double? wholesalePrice,
     String? batchCode,
     DateTime? expiryDate,
+    double? Function()? poPrice,
+    double? Function()? dnPrice,
+    String? batchPref,
+    List<BatchTake>? taken,
+    String? Function()? docBatch,
+    DateTime? Function()? docExpiry,
   }) =>
       OrderLine(
         productId: productId,
@@ -126,9 +125,54 @@ class OrderLine {
         wholesalePrice: wholesalePrice ?? this.wholesalePrice,
         batchCode: batchCode ?? this.batchCode,
         expiryDate: expiryDate ?? this.expiryDate,
-        poPrice: poPrice,
-        dnPrice: dnPrice,
+        poPrice: poPrice == null ? this.poPrice : poPrice(),
+        dnPrice: dnPrice == null ? this.dnPrice : dnPrice(),
+        batchPref: batchPref ?? this.batchPref,
+        taken: taken ?? this.taken,
+        docBatch: docBatch == null ? this.docBatch : docBatch(),
+        docExpiry: docExpiry == null ? this.docExpiry : docExpiry(),
       );
+
+  /// The same line with the hand-typed document prices replaced.
+  OrderLine withDocPrices({required double? poPrice, required double? dnPrice}) =>
+      _copy(poPrice: () => poPrice, dnPrice: () => dnPrice);
+
+  /// The same line with the hand-typed delivery note / invoice batch and expiry
+  /// (both null = automatic again).
+  OrderLine withDocBatch(String? code, DateTime? expiry) =>
+      _copy(docBatch: () => code, docExpiry: () => code == null && expiry == null ? null : expiry);
+
+  /// Batch to take first ('' = expires first).
+  OrderLine withBatchPref(String code) => _copy(batchPref: code);
+
+  OrderLine withTaken(List<BatchTake> t) => _copy(taken: t);
+
+  /// True when a batch / expiry was typed in for the documents.
+  bool get hasDocBatch => docBatch != null || docExpiry != null;
+
+  double get total => unitPrice * quantity;
+
+  /// True when the product details for printouts were saved with the line.
+  bool get hasProductDetails => retailPrice != null || wholesalePrice != null || batchCode.isNotEmpty || expiryDate != null;
+
+  OrderLine copyWith({
+    int? quantity,
+    double? unitPrice,
+    double? retailPrice,
+    double? wholesalePrice,
+    String? batchCode,
+    DateTime? expiryDate,
+  }) =>
+      _copy(
+        quantity: quantity,
+        unitPrice: unitPrice,
+        retailPrice: retailPrice,
+        wholesalePrice: wholesalePrice,
+        batchCode: batchCode,
+        expiryDate: expiryDate,
+      );
+
+  static Timestamp _day(DateTime d) => Timestamp.fromDate(DateTime.utc(d.year, d.month, d.day, 12));
 
   Map<String, dynamic> toMap() => {
         'productId': productId,
@@ -142,10 +186,13 @@ class OrderLine {
         if (retailPrice != null) 'retailPrice': retailPrice,
         if (wholesalePrice != null) 'wholesalePrice': wholesalePrice,
         if (batchCode.isNotEmpty) 'batchCode': batchCode,
-        if (expiryDate != null)
-          'expiryDate': Timestamp.fromDate(DateTime.utc(expiryDate!.year, expiryDate!.month, expiryDate!.day, 12)),
+        if (expiryDate != null) 'expiryDate': _day(expiryDate!),
         if (poPrice != null) 'poPrice': poPrice,
         if (dnPrice != null) 'dnPrice': dnPrice,
+        if (batchPref.isNotEmpty) 'batchPref': batchPref,
+        if (taken.isNotEmpty) 'taken': [for (final t in taken) t.toMap()],
+        if (docBatch != null) 'docBatch': docBatch,
+        if (docExpiry != null) 'docExpiry': _day(docExpiry!),
       };
 
   factory OrderLine.fromMap(Map<String, dynamic> d) => OrderLine(
@@ -163,6 +210,10 @@ class OrderLine {
         expiryDate: d['expiryDate'] is Timestamp ? (d['expiryDate'] as Timestamp).toDate().toLocal() : null,
         poPrice: (d['poPrice'] as num?)?.toDouble(),
         dnPrice: (d['dnPrice'] as num?)?.toDouble(),
+        batchPref: (d['batchPref'] as String?) ?? '',
+        taken: BatchTake.listFrom(d['taken']),
+        docBatch: d['docBatch'] as String?,
+        docExpiry: d['docExpiry'] is Timestamp ? (d['docExpiry'] as Timestamp).toDate().toLocal() : null,
       );
 }
 
@@ -331,11 +382,35 @@ class Orders {
         'updatedAt': FieldValue.serverTimestamp(),
       };
 
-  static Map<String, dynamic> _linesData(PurchaseOrder o) => {
-        'lines': [for (final l in o.lines) l.toMap()],
-        'linesTotal': o.linesTotal,
-        'units': o.units,
+  static Map<String, dynamic> _linesData(PurchaseOrder o) => _linesOf(o.lines);
+
+  static Map<String, dynamic> _linesOf(List<OrderLine> lines) => {
+        'lines': [for (final l in lines) l.toMap()],
+        'linesTotal': lines.fold<double>(0, (a, l) => a + l.total),
+        'units': lines.fold<int>(0, (a, l) => a + l.quantity),
       };
+
+  /// Takes each line's units from its product's batches (the chosen batch first, then the
+  /// one that expires first). [batches] is updated; returns the lines with what they took.
+  static List<OrderLine> _allocate(List<OrderLine> lines, Map<String, List<Batch>> batches) => [
+        for (final l in lines)
+          () {
+            final list = batches[l.productId];
+            if (list == null) return l.withTaken(const []);
+            final (left, taken) = Batches.take(list, l.quantity, prefer: l.batchPref);
+            batches[l.productId] = left;
+            return l.withTaken(taken);
+          }(),
+      ];
+
+  /// Units per product that [lines] took from batches.
+  static Map<String, List<BatchTake>> _takenByProduct(List<OrderLine> lines) {
+    final out = <String, List<BatchTake>>{};
+    for (final l in lines) {
+      (out[l.productId] ??= []).addAll(l.taken);
+    }
+    return out;
+  }
 
   /// Saves a draft (everything), or for a completed/cancelled order only the
   /// customer, amount, payment and notes (its products can no longer change).
@@ -387,6 +462,7 @@ class Orders {
       }
       // ---- reads ----
       final before = <String, int>{};
+      final batches = <String, List<Batch>>{};
       for (final id in need.keys) {
         final l = lineFor[id]!;
         final p = await tx.get(_products.doc(id));
@@ -399,12 +475,19 @@ class Orders {
           throw StateError('Not enough “${l.productName}” in ${l.storeName}: $q in stock, ${need[id]} ordered.');
         }
         before[id] = q;
+        batches[id] = Batches.fromProductData(p.data()!);
       }
+      final lines = _allocate(o.lines, batches);
       // ---- writes ----
       for (final id in need.keys) {
         final l = lineFor[id]!;
         final after = before[id]! - need[id]!;
-        tx.update(_products.doc(id), {'quantity': after, 'updatedAt': FieldValue.serverTimestamp()});
+        final used = Batches.combine(_takenByProduct(lines)[id] ?? const []);
+        tx.update(_products.doc(id), {
+          'quantity': after,
+          ...Batches.fields(batches[id]!, after),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
         tx.set(
           Audit.col.doc(),
           Audit.entry(
@@ -417,13 +500,13 @@ class Orders {
             place: places[l.storeId]!,
             before: before[id]!,
             after: after,
-            note: 'Purchase order ${o.number} – ${o.customerName}',
+            note: 'Purchase order ${o.number} – ${o.customerName}${_batchNote(used)}',
           ),
         );
       }
       final data = <String, dynamic>{
         ..._header(o),
-        ..._linesData(o),
+        ..._linesOf(lines),
         'status': OrderStatus.completed.name,
         'completedAt': FieldValue.serverTimestamp(),
         'completedBy': me.uid,
@@ -470,24 +553,29 @@ class Orders {
         oldQty[l.productId] = (oldQty[l.productId] ?? 0) + l.quantity;
         lineFor.putIfAbsent(l.productId, () => l);
       }
+      final oldTaken = _takenByProduct(saved.lines);
       final ids = {...oldQty.keys, ...newQty.keys};
-      final delta = {for (final id in ids) id: (newQty[id] ?? 0) - (oldQty[id] ?? 0)}..removeWhere((_, d) => d == 0);
 
       // ---- reads ----
+      // Every product of the old and new order: the old units go back into their batches,
+      // then the new lines take theirs again (so a changed batch choice is applied too).
       final current = <String, (int, String, String)>{}; // qty, storeId, companyId
-      for (final id in delta.keys) {
+      final batches = <String, List<Batch>>{};
+      for (final id in ids) {
         final l = lineFor[id]!;
+        final delta = (newQty[id] ?? 0) - (oldQty[id] ?? 0);
         final p = await tx.get(_products.doc(id));
         if (!p.exists) {
-          if (delta[id]! > 0) throw StateError('“${l.productName}” no longer exists. Remove it from the order.');
+          if (delta > 0) throw StateError('“${l.productName}” no longer exists. Remove it from the order.');
           continue; // returning stock of a deleted product: nothing to put back
         }
         final d = p.data()!;
         final q = (d['quantity'] as num?)?.toInt() ?? 0;
-        if (delta[id]! > q) {
-          throw StateError('Not enough “${l.productName}” in ${l.storeName}: $q in stock, ${delta[id]} more needed.');
+        if (delta > q) {
+          throw StateError('Not enough “${l.productName}” in ${l.storeName}: $q in stock, $delta more needed.');
         }
         current[id] = (q, (d['storeId'] as String?) ?? l.storeId, (d['companyId'] as String?) ?? l.companyId);
+        batches[id] = Batches.add(Batches.fromProductData(d), oldTaken[id] ?? const []);
       }
       for (final id in current.keys) {
         final (_, storeId, companyId) = current[id]!;
@@ -497,13 +585,21 @@ class Orders {
           places[storeId] = PlaceNames((st.data()?['name'] as String?) ?? '', (co.data()?['name'] as String?) ?? '');
         }
       }
+      final lines = _allocate(o.lines, batches);
+      final newTaken = _takenByProduct(lines);
 
       // ---- writes ----
       for (final id in current.keys) {
         final l = lineFor[id]!;
         final (qty, storeId, companyId) = current[id]!;
-        final after = qty - delta[id]!;
-        tx.update(_products.doc(id), {'quantity': after, 'updatedAt': FieldValue.serverTimestamp()});
+        final delta = (newQty[id] ?? 0) - (oldQty[id] ?? 0);
+        final after = qty - delta;
+        tx.update(_products.doc(id), {
+          'quantity': after,
+          ...Batches.fields(batches[id]!, after),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        if (delta == 0) continue; // only the batch may have changed
         tx.set(
           Audit.col.doc(),
           Audit.entry(
@@ -516,13 +612,17 @@ class Orders {
             place: places[storeId]!,
             before: qty,
             after: after,
-            note: 'Order ${o.number} changed (${delta[id]! > 0 ? '${delta[id]} more' : '${-delta[id]!} fewer'})',
+            note: 'Order ${o.number} changed (${delta > 0 ? '$delta more' : '${-delta} fewer'})'
+                '${_batchNote(Batches.combine(newTaken[id] ?? const []))}',
           ),
         );
       }
-      tx.update(ref, {..._header(o), ..._linesData(o), 'updatedAt': FieldValue.serverTimestamp()});
+      tx.update(ref, {..._header(o), ..._linesOf(lines), 'updatedAt': FieldValue.serverTimestamp()});
     });
   }
+
+  static String _batchNote(List<BatchTake> used) =>
+      used.isEmpty ? '' : ' – batch ${used.map((t) => '${t.code.isEmpty ? t.label : t.code} ×${t.qty}').join(', ')}';
 
   /// Cancels an order. If it was completed, its stock is returned to the stores.
   /// Returns the names of products whose stock could not be returned (deleted since).
@@ -561,6 +661,8 @@ class Orders {
         throw StateError('Only completed orders can be cancelled with stock returned.');
       }
       final current = <String, (int, String, String)>{}; // qty, storeId, companyId
+      final back = _takenByProduct(PurchaseOrder.fromDoc(snap).lines);
+      final batches = <String, List<Batch>>{};
       for (final id in give.keys) {
         final p = await tx.get(_products.doc(id));
         if (!p.exists) {
@@ -568,6 +670,7 @@ class Orders {
           continue;
         }
         final d = p.data()!;
+        batches[id] = Batches.add(Batches.fromProductData(d), back[id] ?? const []);
         current[id] = (
           (d['quantity'] as num?)?.toInt() ?? 0,
           (d['storeId'] as String?) ?? lineFor[id]!.storeId,
@@ -578,7 +681,11 @@ class Orders {
         final l = lineFor[id]!;
         final (qty, storeId, companyId) = current[id]!;
         final after = qty + give[id]!;
-        tx.update(_products.doc(id), {'quantity': after, 'updatedAt': FieldValue.serverTimestamp()});
+        tx.update(_products.doc(id), {
+          'quantity': after,
+          ...Batches.fields(batches[id]!, after),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
         tx.set(
           Audit.col.doc(),
           Audit.entry(

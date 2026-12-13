@@ -97,6 +97,10 @@ class _DestinationPickerState extends State<_DestinationPicker> {
   }
 }
 
+/// Batch to move first per product id (chosen in the quantity dialog; missing = the
+/// batch that expires first). Used by [runMoveFlow].
+final Map<String, String> moveBatchPrefs = {};
+
 /// Asks how many units of [product] to move (1 to its stock). Returns null if cancelled.
 Future<int?> askMoveQuantity(BuildContext context, Product product, {int? initial}) {
   return showDialog<int>(
@@ -116,6 +120,7 @@ class _MoveQuantityDialog extends StatefulWidget {
 
 class _MoveQuantityDialogState extends State<_MoveQuantityDialog> {
   late final TextEditingController _c = TextEditingController(text: '${widget.initial}');
+  late String _batch = moveBatchPrefs[widget.product.id] ?? '';
 
   int get _max => widget.product.quantity;
   int? get _value => int.tryParse(_c.text.trim());
@@ -167,7 +172,13 @@ class _MoveQuantityDialogState extends State<_MoveQuantityDialog> {
                   ),
                   onChanged: (_) => setState(() {}),
                   onSubmitted: (_) {
-                    if (_valid) Navigator.pop(context, _value);
+                    if (!_valid) return;
+                    if (_batch.isEmpty) {
+                      moveBatchPrefs.remove(widget.product.id);
+                    } else {
+                      moveBatchPrefs[widget.product.id] = _batch;
+                    }
+                    Navigator.pop(context, _value);
                   },
                 ),
               ),
@@ -189,11 +200,38 @@ class _MoveQuantityDialogState extends State<_MoveQuantityDialog> {
             Text('$left will stay in this store.',
                 style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
           ],
+          if (widget.product.batches.length > 1 && _valid && left! > 0) ...[
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: widget.product.batches.any((b) => b.code.isNotEmpty && b.code == _batch) ? _batch : '',
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Which batch to move'),
+              items: [
+                const DropdownMenuItem(value: '', child: Text('The one that expires first')),
+                for (final b in widget.product.batches)
+                  if (b.code.isNotEmpty)
+                    DropdownMenuItem(value: b.code, child: Text('${b.label} (${b.qty})', overflow: TextOverflow.ellipsis)),
+              ],
+              onChanged: (v) => setState(() => _batch = v ?? ''),
+            ),
+          ],
         ],
       ),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-        FilledButton(onPressed: _valid ? () => Navigator.pop(context, _value) : null, child: const Text('OK')),
+        FilledButton(
+          onPressed: _valid
+              ? () {
+                  if (_batch.isEmpty) {
+                    moveBatchPrefs.remove(widget.product.id);
+                  } else {
+                    moveBatchPrefs[widget.product.id] = _batch;
+                  }
+                  Navigator.pop(context, _value);
+                }
+              : null,
+          child: const Text('OK'),
+        ),
       ],
     );
   }
@@ -294,7 +332,11 @@ Future<MoveResult?> runMoveFlow(
     if (ok != true || !context.mounted) return null;
   }
 
-  return Db.moveProducts(products, target, mergeDuplicates: merge, quantities: quantities);
+  final prefs = {for (final p in products) if (moveBatchPrefs[p.id] != null) p.id: moveBatchPrefs[p.id]!};
+  for (final p in products) {
+    moveBatchPrefs.remove(p.id);
+  }
+  return Db.moveProducts(products, target, mergeDuplicates: merge, quantities: quantities, batchPrefs: prefs);
 }
 
 /// Admin: choose several products in a store and move them to another store.

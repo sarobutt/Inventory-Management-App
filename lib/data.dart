@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'audit.dart';
+import 'batches.dart';
+export 'batches.dart';
 import 'auth.dart';
 
 // ---------------- Barcodes ----------------
@@ -192,6 +194,11 @@ class Product {
   /// Expiry date of this stock (date only), null if none.
   final DateTime? expiryDate;
 
+  /// Batches in this storage unit (expires first → first). [batchCode] / [expiryDate] are
+  /// the first one (the one to sell first). Units not in any batch: [unbatched].
+  final List<Batch> batches;
+  int get unbatched => quantity - Batches.total(batches);
+
   /// Photo version (changes when the photo changes); null = no photo.
   /// The photo itself is in productImages/{id}.
   final int? imageV;
@@ -214,6 +221,7 @@ class Product {
         description: description,
         batchCode: batchCode,
         expiryDate: expiryDate,
+        batches: batches,
         imageV: imageV,
         imageOwner: imageOwner,
       );
@@ -230,6 +238,7 @@ class Product {
         description: description,
         batchCode: batchCode,
         expiryDate: expiryDate,
+        batches: batches,
         imageV: v,
         imageOwner: owner,
       );
@@ -246,6 +255,7 @@ class Product {
     required this.description,
     this.batchCode = '',
     this.expiryDate,
+    this.batches = const [],
     this.imageV,
     this.imageOwner,
   });
@@ -285,6 +295,7 @@ class Product {
         description: description,
         batchCode: batchCode,
         expiryDate: expiryDate,
+        batches: batches,
         imageV: imageV,
         imageOwner: imageOwner,
       );
@@ -293,6 +304,7 @@ class Product {
     final d = doc.data() ?? const <String, dynamic>{};
     // Older versions stored a single 'price'; it becomes the retail price.
     final retail = ((d['retailPrice'] ?? d['price']) as num?)?.toDouble();
+    final batches = Batches.fromProductData(d);
     return Product(
       id: doc.id,
       companyId: (d['companyId'] as String?) ?? '',
@@ -303,8 +315,12 @@ class Product {
       quantity: (d['quantity'] as num?)?.toInt() ?? 0,
       reorderLevel: (d['reorderLevel'] as num?)?.toInt(),
       description: (d['description'] as String?) ?? '',
-      batchCode: (d['batchCode'] as String?) ?? '',
-      expiryDate: d['expiryDate'] is Timestamp ? (d['expiryDate'] as Timestamp).toDate().toLocal() : null,
+      // The batch to sell first (falls back to the old single fields).
+      batchCode: batches.isNotEmpty ? batches.first.code : ((d['batchCode'] as String?) ?? ''),
+      expiryDate: batches.isNotEmpty
+          ? batches.first.expiry
+          : (d['expiryDate'] is Timestamp ? (d['expiryDate'] as Timestamp).toDate().toLocal() : null),
+      batches: batches,
       imageV: (d['imageV'] as num?)?.toInt(),
     );
   }
@@ -754,8 +770,11 @@ class Db {
     required String description,
     String batchCode = '',
     DateTime? expiryDate,
+    List<Batch>? batches,
   }) async {
     final ref = _products.doc();
+    final batchList = batches ??
+        (batchCode.trim().isEmpty && expiryDate == null ? const <Batch>[] : [Batch(batchCode.trim(), expiryDate, quantity)]);
     final place = await Audit.names(storeId, companyId);
     final batch = _fs.batch();
     batch.set(ref, {
@@ -767,8 +786,7 @@ class Db {
       'quantity': quantity,
       'reorderLevel': reorderLevel,
       'description': description,
-      'batchCode': batchCode.trim(),
-      'expiryDate': expiryValue(expiryDate),
+      ...Batches.fields(batchList, quantity),
       'createdAt': FieldValue.serverTimestamp(),
       'updatedAt': FieldValue.serverTimestamp(),
     });
@@ -792,8 +810,7 @@ class Db {
   }
 
   /// Saves a product. The same product in the company's other storage units (same barcode)
-  /// gets the same name, prices, description, batch code and expiry date – each keeps its own
-  /// stock. Returns how many other storage units were updated.
+  /// gets the same name, prices and description – each keeps its own stock and batches. Returns how many other storage units were updated.
   static Future<int> updateProduct(
     String id, {
     required String companyId,
@@ -807,7 +824,10 @@ class Db {
     required String description,
     String batchCode = '',
     DateTime? expiryDate,
+    List<Batch>? batches,
   }) async {
+    final batchList = batches ??
+        (batchCode.trim().isEmpty && expiryDate == null ? const <Batch>[] : [Batch(batchCode.trim(), expiryDate, quantity)]);
     final place = quantity != previousQuantity ? await Audit.names(storeId, companyId) : null;
     final batch = _fs.batch();
     batch.update(_products.doc(id), {
@@ -818,8 +838,7 @@ class Db {
       'quantity': quantity,
       'reorderLevel': reorderLevel,
       'description': description,
-      'batchCode': batchCode.trim(),
-      'expiryDate': expiryValue(expiryDate),
+      ...Batches.fields(batchList, quantity),
       'updatedAt': FieldValue.serverTimestamp(),
     });
     batch.set(_prices.doc(id), _priceDoc(prices, companyId, storeId));
@@ -935,42 +954,6 @@ class Db {
     return batch.commit();
   }
 
-  /// Batch code / expiry for a unit that receives stock from [src]. Null = nothing to change.
-  /// The unit has none → it takes the incoming ones. Different batches → the one that
-  /// expires first is kept (the other batch is named in the stock history note).
-  static ({Map<String, dynamic> fields, String note})? _mergedBatch(
-      Map<String, dynamic> src, Map<String, dynamic>? dst) {
-    if (dst == null) return null;
-    final sBatch = ((src['batchCode'] as String?) ?? '').trim();
-    final dBatch = ((dst['batchCode'] as String?) ?? '').trim();
-    final sExp = src['expiryDate'] is Timestamp ? (src['expiryDate'] as Timestamp).toDate() : null;
-    final dExp = dst['expiryDate'] is Timestamp ? (dst['expiryDate'] as Timestamp).toDate() : null;
-    if (sBatch.isEmpty && sExp == null) return null; // incoming stock has no details
-    if (dBatch.isEmpty && dExp == null) {
-      return (fields: {'batchCode': sBatch, 'expiryDate': src['expiryDate']}, note: '');
-    }
-    final same = sBatch.toUpperCase() == dBatch.toUpperCase() &&
-        (sExp == null || dExp == null || sExp.isAtSameMomentAs(dExp));
-    if (same) {
-      // Same batch: just fill in whatever the unit was missing.
-      final fill = <String, dynamic>{
-        if (dBatch.isEmpty && sBatch.isNotEmpty) 'batchCode': sBatch,
-        if (dExp == null && sExp != null) 'expiryDate': src['expiryDate'],
-      };
-      return fill.isEmpty ? null : (fields: fill, note: '');
-    }
-    String label(String b, DateTime? e) =>
-        [if (b.isNotEmpty) 'batch $b', if (e != null) 'exp ${formatDate(e.toLocal())}'].join(' ');
-    final incomingFirst = sExp != null && (dExp == null || sExp.isBefore(dExp));
-    if (incomingFirst) {
-      return (
-        fields: {'batchCode': sBatch, 'expiryDate': src['expiryDate']},
-        note: ' – now ${label(sBatch, sExp)} (was ${label(dBatch, dExp)})',
-      );
-    }
-    return (fields: const <String, dynamic>{}, note: ' – kept ${label(dBatch, dExp)}; moved stock was ${label(sBatch, sExp)}');
-  }
-
   /// Moves products to [target] (and its company). Prices, reorder level and pending
   /// staff requests move too, and the stock movement is recorded in the audit.
   ///
@@ -987,6 +970,7 @@ class Db {
     Store target, {
     required bool mergeDuplicates,
     Map<String, int>? quantities,
+    Map<String, String>? batchPrefs,
   }) async {
     var moved = 0, merged = 0, skipped = 0;
     final to = await Audit.names(target.id, target.companyId);
@@ -1022,9 +1006,9 @@ class Db {
         final dstSnap = dstRef == null ? null : await tx.get(dstRef);
         if (dstSnap != null && !dstSnap.exists) return false;
         final dstBefore = (dstSnap?.data()?['quantity'] as num?)?.toInt() ?? 0;
-        // Batch / expiry travel with the stock. Merging into a unit with a different batch:
-        // keep the one that expires first (so the older stock is sold first).
-        final keep = _mergedBatch(src, dstSnap?.data());
+        // Batches travel with the stock: the units moved keep their batch code and expiry.
+        final srcBatches = Batches.fromProductData(src);
+        final dstBatches = dstSnap == null ? const <Batch>[] : Batches.fromProductData(dstSnap.data()!);
 
         // Part of the stock (checked against the live count, not the one on screen).
         final amount = wanted != null && wanted < qty ? wanted : qty;
@@ -1036,19 +1020,31 @@ class Db {
         if (partial) {
           // ---- move some units; the product and its requests stay here ----
           final left = qty - amount;
-          final partNote = '$note ($amount of $qty units)';
-          tx.update(srcRef, {'quantity': left, 'updatedAt': FieldValue.serverTimestamp()});
+          final (srcLeft, movedBatches) = Batches.take(srcBatches, amount, prefer: batchPrefs?[p.id]);
+          final batchNote = movedBatches.isEmpty
+              ? ''
+              : ', batch ${movedBatches.map((t) => '${t.code.isEmpty ? t.label : t.code} ×${t.qty}').join(', ')}';
+          final partNote = '$note ($amount of $qty units$batchNote)';
+          tx.update(srcRef, {
+            'quantity': left,
+            ...Batches.fields(srcLeft, left),
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
           tx.set(Audit.col.doc(), Audit.entry(
             type: AuditType.move, productId: p.id, productName: p.name, sku: p.sku,
             storeId: p.storeId, companyId: p.companyId, place: from,
             before: qty, after: left, note: partNote,
           ));
           if (dstRef != null) {
-            tx.update(dstRef, {'quantity': dstBefore + amount, ...?keep?.fields, 'updatedAt': FieldValue.serverTimestamp()});
+            tx.update(dstRef, {
+              'quantity': dstBefore + amount,
+              ...Batches.fields(Batches.add(dstBatches, movedBatches), dstBefore + amount),
+              'updatedAt': FieldValue.serverTimestamp(),
+            });
             tx.set(Audit.col.doc(), Audit.entry(
               type: AuditType.move, productId: duplicate!.id, productName: duplicate.name, sku: duplicate.sku,
               storeId: target.id, companyId: target.companyId, place: to,
-              before: dstBefore, after: dstBefore + amount, note: '$partNote (merged)${keep?.note ?? ''}',
+              before: dstBefore, after: dstBefore + amount, note: '$partNote (merged)',
             ));
           } else {
             // Same product in the new store: copy its details and admin prices.
@@ -1059,6 +1055,7 @@ class Db {
               'storeId': target.id,
               'companyId': target.companyId,
               'quantity': amount,
+              ...Batches.fields(Batches.add(const [], movedBatches), amount),
               if (!hasPhoto) 'imageV': null,
               'createdAt': FieldValue.serverTimestamp(),
               'updatedAt': FieldValue.serverTimestamp(),
@@ -1078,7 +1075,13 @@ class Db {
           }
         } else if (dstRef != null) {
           // ---- merge into the existing product in the target store ----
-          tx.update(dstRef, {'quantity': dstBefore + qty, ...?keep?.fields, 'updatedAt': FieldValue.serverTimestamp()});
+          tx.update(dstRef, {
+            'quantity': dstBefore + qty,
+            ...Batches.fields(
+                Batches.add(dstBatches, [for (final b in srcBatches) BatchTake(b.code, b.expiry, b.qty)]),
+                dstBefore + qty),
+            'updatedAt': FieldValue.serverTimestamp(),
+          });
           tx.delete(_prices.doc(p.id));
           tx.delete(srcRef);
           for (final r in pendingReqs.docs) {
@@ -1099,7 +1102,7 @@ class Db {
             tx.set(Audit.col.doc(), Audit.entry(
               type: AuditType.move, productId: duplicate!.id, productName: duplicate.name, sku: duplicate.sku,
               storeId: target.id, companyId: target.companyId, place: to,
-              before: dstBefore, after: dstBefore + qty, note: '$note (merged)${keep?.note ?? ''}',
+              before: dstBefore, after: dstBefore + qty, note: '$note (merged)',
             ));
           }
         } else {

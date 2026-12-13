@@ -542,8 +542,12 @@ Future<void> runImport(ImportPlan plan, {void Function(double progress)? onProgr
         'quantity': p.quantity,
         'reorderLevel': p.reorderLevel,
         'description': p.description,
-        'batchCode': p.batchCode,
-        'expiryDate': expiryValue(p.expiryDate),
+        // The file's batch code / expiry = the batch of all this stock.
+        ...Batches.fields(
+            p.batchCode.trim().isEmpty && p.expiryDate == null
+                ? const <Batch>[]
+                : [Batch(p.batchCode.trim(), p.expiryDate, p.quantity)],
+            p.quantity),
         'updatedAt': FieldValue.serverTimestamp(),
       };
       final DocumentReference<Map<String, dynamic>> ref;

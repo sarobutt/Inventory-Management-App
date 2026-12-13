@@ -27,7 +27,7 @@ class SystemCheck {
   final _fs = FirebaseFirestore.instance;
   final _results = <CheckResult>[];
 
-  String? _companyId, _displayId, _storageId, _productA, _productB, _orderId;
+  String? _companyId, _displayId, _storageId, _productA, _productB, _orderId, _batchOrderId;
   final _saleIds = <String>[];
 
   List<CheckResult> get results => _results;
@@ -323,6 +323,81 @@ class SystemCheck {
         _expect(qa == 4, 'Display Unit should be 4, database shows $qa');
         return 'Display Unit 3 → 4';
       });
+
+      // ---------------- batches ----------------
+      String? batchProduct;
+      final now = DateTime.now();
+      final soon = DateTime(now.year, now.month + 2, 1), later = DateTime(now.year + 1, now.month, 1);
+      String show(List<Batch> b) => b.map((x) => '${x.code} ${x.qty}').join(', ');
+      await _step('Batches: product with 2 batches (CHKA 3 expires first, CHKB 10)', () async {
+        batchProduct = await Db.createProduct(
+          companyId: _companyId!, storeId: _displayId!, name: 'System check batch item', sku: 'SYSCHKB$stamp',
+          prices: const Prices(cost: 40, wholesale: 70, retail: 100), quantity: 13, reorderLevel: null,
+          description: '', batches: [Batch('CHKB', later, 10), Batch('CHKA', soon, 3)]);
+        final p = await _product(batchProduct!);
+        _expect(p.quantity == 13 && p.batches.length == 2 && p.batchCode == 'CHKA',
+            'Expected 13 in CHKA 3 / CHKB 10 (CHKA first), got ${p.quantity}: ${show(p.batches)}');
+        return 'Stock 13 · sold first: CHKA';
+      });
+      late Sale batchSale;
+      await _step('Batches: till sells 4 → 3 from CHKA, 1 from CHKB', () async {
+        final p = await _product(batchProduct!);
+        final cart = CartLine(p, storeName: 'Display Unit', companyName: 'ZZ System check', qty: 4, unitPrice: 100);
+        batchSale = await Pos.completeSale(cart: [cart], method: PayMethod.cash, received: 400, test: true);
+        _saleIds.add(batchSale.id);
+        final after = await _product(batchProduct!);
+        final line = (await _reload(batchSale)).lines.first;
+        _expect(after.quantity == 9 && after.batches.length == 1 && after.batches.first.code == 'CHKB' && after.batches.first.qty == 9,
+            'Expected CHKB 9 left, got ${after.quantity}: ${show(after.batches)}');
+        _expect(line.batches.length == 2, 'The sale should record 2 batches, has ${line.batches.length}');
+        return 'Left: CHKB 9 · receipt shows CHKA ×3, CHKB ×1';
+      });
+      await _step('Batches: refund 1 goes back to its batch', () async {
+        await Pos.refund(await _reload(batchSale), qtyByLine: {0: 1}, method: PayMethod.cash);
+        final after = await _product(batchProduct!);
+        _expect(after.quantity == 10 && Batches.total(after.batches) == 10,
+            'Expected 10 in batches, got ${after.quantity}: ${show(after.batches)}');
+        return 'Stock 10 · ${show(after.batches)}';
+      });
+      await _step('Batches: till sale with the customer\'s batch chosen (CHKB)', () async {
+        // Add CHKA back first: 2 units of a batch that expires first.
+        final p0 = await _product(batchProduct!);
+        await Db.updateProduct(batchProduct!,
+            companyId: _companyId!, storeId: _displayId!, name: p0.name, sku: p0.sku,
+            prices: const Prices(cost: 40, wholesale: 70, retail: 100),
+            quantity: p0.quantity + 2, previousQuantity: p0.quantity, reorderLevel: null, description: '',
+            batches: [...p0.batches, Batch('CHKA', soon, 2)]);
+        final p = await _product(batchProduct!);
+        final cart = CartLine(p, storeName: 'Display Unit', companyName: 'ZZ System check', qty: 1, unitPrice: 100)
+          ..batch = 'CHKB';
+        final s = await Pos.completeSale(cart: [cart], method: PayMethod.card, test: true);
+        _saleIds.add(s.id);
+        final after = await _product(batchProduct!);
+        final inA = after.batches.where((x) => x.code == 'CHKA').fold<int>(0, (n, x) => n + x.qty);
+        final inB = after.batches.where((x) => x.code == 'CHKB').fold<int>(0, (n, x) => n + x.qty);
+        _expect(after.quantity == 11 && inA == 2 && inB == 9, 'Expected CHKA 2 / CHKB 9, got ${show(after.batches)}');
+        return 'CHKA stays 2 · CHKB 10 → 9';
+      });
+      await _step('Batches: order takes the chosen batch, cancel puts it back', () async {
+        final l = OrderLine(
+          productId: batchProduct!, productName: 'System check batch item', sku: 'SYSCHKB$stamp',
+          storeId: _displayId!, storeName: 'Display Unit', companyId: _companyId!,
+          quantity: 3, unitPrice: 70, batchPref: 'CHKB');
+        _batchOrderId = Orders.newId();
+        await Orders.complete(PurchaseOrder(
+            id: _batchOrderId!, number: '$number-B', customerName: 'Test customer', lines: [l], status: OrderStatus.draft));
+        var after = await _product(batchProduct!);
+        final inB = after.batches.where((x) => x.code == 'CHKB').fold<int>(0, (n, y) => n + y.qty);
+        _expect(after.quantity == 8 && inB == 6, 'Expected CHKB 6 after the order, got ${show(after.batches)}');
+        final saved = PurchaseOrder.fromDoc(await _fs.collection('purchaseOrders').doc(_batchOrderId).get(const GetOptions(source: Source.server)));
+        final pdf = await buildOrderDocPdf(saved, OrderDocType.deliveryNote);
+        _expect(pdf.length > 1000, 'Delivery note could not be made');
+        await Orders.cancel(saved);
+        after = await _product(batchProduct!);
+        final inB2 = after.batches.where((x) => x.code == 'CHKB').fold<int>(0, (n, y) => n + y.qty);
+        _expect(after.quantity == 11 && inB2 == 9, 'Expected CHKB 9 after cancelling, got ${show(after.batches)}');
+        return 'CHKB 9 → 6 → 9 · delivery note made';
+      });
     } finally {
       await _cleanUp();
     }
@@ -337,9 +412,10 @@ class SystemCheck {
         problems.add('sale');
       }
     }
-    if (_orderId != null) {
+    for (final id in [_orderId, _batchOrderId]) {
+      if (id == null) continue;
       try {
-        await _fs.collection('purchaseOrders').doc(_orderId).delete();
+        await _fs.collection('purchaseOrders').doc(id).delete();
       } catch (_) {
         // the order may never have been created
       }

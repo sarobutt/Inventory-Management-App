@@ -353,8 +353,9 @@ Uint8List allProductsXlsx(List<Product> products, List<Company> companies, List<
           if (showPrices) p.prices.cost,
           if (showPrices) p.prices.wholesale,
           p.prices.retail,
-          p.batchCode,
-          formatDate(p.expiryDate),
+          // Several batches: all of them, e.g. "6464 ×3 (exp 01/03/2027); 6469 ×15 (…)".
+          p.batches.length > 1 ? Batches.summary(p.batches) : p.batchCode,
+          formatDate(p.expiryDate), // the batch that expires first
           p.isExpired ? 'Expired' : p.stockStatus,
           p.description,
         ],
