@@ -579,6 +579,7 @@ class _ProductFormScreenState extends State<ProductFormScreen> {
               decoration: const InputDecoration(
                 labelText: 'Batch code',
                 hintText: 'Optional, e.g. B2311A',
+                helperText: 'For the stock in this storage unit only',
                 prefixIcon: Icon(Icons.qr_code_2),
               ),
               validator: (v) {

@@ -527,33 +527,9 @@ class Db {
 
   /// Products with the same barcode are the same item in different storage units: give
   /// the ones without a photo the newest photo of any of them (no extra reads or writes).
-  static List<Product> _sharePhotos(List<Product> list) => _shareDetails(_sharePhotosOnly(list));
-
-  /// Products still without an expiry date / batch code show those of the same product
-  /// (same barcode, same company) in another storage unit.
-  static List<Product> _shareDetails(List<Product> list) {
-    final expiry = <String, DateTime>{};
-    final batchCodes = <String, String>{};
-    for (final p in list) {
-      if (p.sku.trim().isEmpty) continue;
-      final k = '${p.companyId}|${barcodeKey(p.sku)}';
-      if (p.expiryDate != null) expiry.putIfAbsent(k, () => p.expiryDate!);
-      if (p.batchCode.isNotEmpty) batchCodes.putIfAbsent(k, () => p.batchCode);
-    }
-    if (expiry.isEmpty && batchCodes.isEmpty) return list;
-    return [
-      for (final p in list)
-        if (p.sku.trim().isNotEmpty &&
-            ((p.expiryDate == null && expiry.containsKey('${p.companyId}|${barcodeKey(p.sku)}')) ||
-                (p.batchCode.isEmpty && batchCodes.containsKey('${p.companyId}|${barcodeKey(p.sku)}'))))
-          p.withDetails(
-            batchCode: p.batchCode.isEmpty ? batchCodes['${p.companyId}|${barcodeKey(p.sku)}'] ?? '' : p.batchCode,
-            expiryDate: p.expiryDate ?? expiry['${p.companyId}|${barcodeKey(p.sku)}'],
-          )
-        else
-          p,
-    ];
-  }
+  /// (Batch code and expiry date are NOT shared: each storage unit keeps its own, because
+  /// different deliveries of the same product have different batches.)
+  static List<Product> _sharePhotos(List<Product> list) => _sharePhotosOnly(list);
 
   static List<Product> _sharePhotosOnly(List<Product> list) {
     final best = <String, Product>{};
@@ -860,8 +836,7 @@ class Db {
           'name': name,
           'retailPrice': prices.retail,
           'description': description,
-          'batchCode': batchCode.trim(),
-          'expiryDate': expiryValue(expiryDate),
+          // batch code + expiry stay as they are: each unit has its own delivery/batch
           'updatedAt': FieldValue.serverTimestamp(),
         });
         batch.set(_prices.doc(d.id), _priceDoc(prices, companyId, (data['storeId'] as String?) ?? ''));
@@ -960,6 +935,42 @@ class Db {
     return batch.commit();
   }
 
+  /// Batch code / expiry for a unit that receives stock from [src]. Null = nothing to change.
+  /// The unit has none → it takes the incoming ones. Different batches → the one that
+  /// expires first is kept (the other batch is named in the stock history note).
+  static ({Map<String, dynamic> fields, String note})? _mergedBatch(
+      Map<String, dynamic> src, Map<String, dynamic>? dst) {
+    if (dst == null) return null;
+    final sBatch = ((src['batchCode'] as String?) ?? '').trim();
+    final dBatch = ((dst['batchCode'] as String?) ?? '').trim();
+    final sExp = src['expiryDate'] is Timestamp ? (src['expiryDate'] as Timestamp).toDate() : null;
+    final dExp = dst['expiryDate'] is Timestamp ? (dst['expiryDate'] as Timestamp).toDate() : null;
+    if (sBatch.isEmpty && sExp == null) return null; // incoming stock has no details
+    if (dBatch.isEmpty && dExp == null) {
+      return (fields: {'batchCode': sBatch, 'expiryDate': src['expiryDate']}, note: '');
+    }
+    final same = sBatch.toUpperCase() == dBatch.toUpperCase() &&
+        (sExp == null || dExp == null || sExp.isAtSameMomentAs(dExp));
+    if (same) {
+      // Same batch: just fill in whatever the unit was missing.
+      final fill = <String, dynamic>{
+        if (dBatch.isEmpty && sBatch.isNotEmpty) 'batchCode': sBatch,
+        if (dExp == null && sExp != null) 'expiryDate': src['expiryDate'],
+      };
+      return fill.isEmpty ? null : (fields: fill, note: '');
+    }
+    String label(String b, DateTime? e) =>
+        [if (b.isNotEmpty) 'batch $b', if (e != null) 'exp ${formatDate(e.toLocal())}'].join(' ');
+    final incomingFirst = sExp != null && (dExp == null || sExp.isBefore(dExp));
+    if (incomingFirst) {
+      return (
+        fields: {'batchCode': sBatch, 'expiryDate': src['expiryDate']},
+        note: ' – now ${label(sBatch, sExp)} (was ${label(dBatch, dExp)})',
+      );
+    }
+    return (fields: const <String, dynamic>{}, note: ' – kept ${label(dBatch, dExp)}; moved stock was ${label(sBatch, sExp)}');
+  }
+
   /// Moves products to [target] (and its company). Prices, reorder level and pending
   /// staff requests move too, and the stock movement is recorded in the audit.
   ///
@@ -1011,6 +1022,9 @@ class Db {
         final dstSnap = dstRef == null ? null : await tx.get(dstRef);
         if (dstSnap != null && !dstSnap.exists) return false;
         final dstBefore = (dstSnap?.data()?['quantity'] as num?)?.toInt() ?? 0;
+        // Batch / expiry travel with the stock. Merging into a unit with a different batch:
+        // keep the one that expires first (so the older stock is sold first).
+        final keep = _mergedBatch(src, dstSnap?.data());
 
         // Part of the stock (checked against the live count, not the one on screen).
         final amount = wanted != null && wanted < qty ? wanted : qty;
@@ -1030,11 +1044,11 @@ class Db {
             before: qty, after: left, note: partNote,
           ));
           if (dstRef != null) {
-            tx.update(dstRef, {'quantity': dstBefore + amount, 'updatedAt': FieldValue.serverTimestamp()});
+            tx.update(dstRef, {'quantity': dstBefore + amount, ...?keep?.fields, 'updatedAt': FieldValue.serverTimestamp()});
             tx.set(Audit.col.doc(), Audit.entry(
               type: AuditType.move, productId: duplicate!.id, productName: duplicate.name, sku: duplicate.sku,
               storeId: target.id, companyId: target.companyId, place: to,
-              before: dstBefore, after: dstBefore + amount, note: '$partNote (merged)',
+              before: dstBefore, after: dstBefore + amount, note: '$partNote (merged)${keep?.note ?? ''}',
             ));
           } else {
             // Same product in the new store: copy its details and admin prices.
@@ -1064,7 +1078,7 @@ class Db {
           }
         } else if (dstRef != null) {
           // ---- merge into the existing product in the target store ----
-          tx.update(dstRef, {'quantity': dstBefore + qty, 'updatedAt': FieldValue.serverTimestamp()});
+          tx.update(dstRef, {'quantity': dstBefore + qty, ...?keep?.fields, 'updatedAt': FieldValue.serverTimestamp()});
           tx.delete(_prices.doc(p.id));
           tx.delete(srcRef);
           for (final r in pendingReqs.docs) {
@@ -1085,7 +1099,7 @@ class Db {
             tx.set(Audit.col.doc(), Audit.entry(
               type: AuditType.move, productId: duplicate!.id, productName: duplicate.name, sku: duplicate.sku,
               storeId: target.id, companyId: target.companyId, place: to,
-              before: dstBefore, after: dstBefore + qty, note: '$note (merged)',
+              before: dstBefore, after: dstBefore + qty, note: '$note (merged)${keep?.note ?? ''}',
             ));
           }
         } else {
