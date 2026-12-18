@@ -6,7 +6,7 @@ Run once, after `flutter create --platforms=web .` and `flutterfire configure`:
 It:
   * adds the "hosting" settings to firebase.json (keeps everything already there)
   * writes .firebaserc with your Firebase project
-  * names the browser tab / installed web app "Beauty Souq"
+  * names the browser tab / installed web app "Beauty Souqa Trading"
 """
 import json
 import re
@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-APP_NAME = "Beauty Souq"
+APP_NAME = "Beauty Souqa Trading"
 
 
 def project_id() -> str:

@@ -1,4 +1,4 @@
-# Beauty Souq app icon. Applied by ./scripts/apply_branding.sh
+# Beauty Souqa Trading app icon. Applied by ./scripts/apply_branding.sh
 flutter_launcher_icons:
   android: "launcher_icon"
   ios: true

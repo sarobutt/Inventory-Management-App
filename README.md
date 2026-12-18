@@ -1,4 +1,4 @@
-# Beauty Souq: inventory app (Flutter + Firebase)
+# Beauty Souqa Trading: inventory app (Flutter + Firebase)
 
 A native Android and iOS app for managing **companies → stores → products**, with stock counting. Data is stored online in **Firebase Cloud Firestore** and syncs live across devices. No sign-in required.
 
@@ -177,16 +177,16 @@ open ios/Runner.xcworkspace
 
 In Xcode, go to **Runner → Signing & Capabilities**, choose your Apple ID as the Team, plug in your iPhone and press ▶. A free Apple ID works for testing on your own phone (the app expires after 7 days). Publishing to the App Store or TestFlight requires the Apple Developer Program ($99/year): use **Product → Archive** in Xcode.
 
-## Branding (Beauty Souq)
+## Branding (Beauty Souqa Trading)
 
-The app is called **Beauty Souq**. Its logo is the pink round "bs" mark with the Beauty Souq name. Source files are in [`branding/`](branding/) (`logo_original.jpg`, `logo_full.png`, `logo_round.png`, app icons).
+The app is called **Beauty Souqa Trading**. Its logo is the pink "bs" circle with leaves, the swash and BEAUTY SOUQ. Source files are in [`branding/`](branding/) (`logo_original.jpg`, `logo_full.png`, `logo_round.png`, app icons).
 
 - **Inside the app** (sign-in screen, home screen, PDF headers, colours): this is already part of the code.
 - **Phone home-screen icon and name**: run this once on the Mac, from the project folder:
   ```bash
   ./scripts/apply_branding.sh
   ```
-  It installs the icon on Android (including the round "adaptive" style), iOS and the website, and renames the app to "Beauty Souq". Then rebuild the app.
+  It installs the icon on Android (including the round "adaptive" style), iOS and the website, and renames the app to "Beauty Souqa Trading". Then rebuild the app.
 
 ## Accounts and roles
 
@@ -263,7 +263,7 @@ lib/main.dart                              app start + Firebase init
 lib/data.dart                              models + all Firestore CRUD + stock counting
 lib/report.dart                            table building + PDF print/share
 lib/importer.dart                          Excel/CSV reading, matching, bulk writes
-lib/brand.dart                             Beauty Souq name, colours and logo
+lib/brand.dart                             App name, colours and logo
 lib/auth.dart                              sign-in, profiles, roles, user management
 lib/screens/quick_view_screen.dart         scan a product, see which stores have it
 lib/screens/stock_overview_screen.dart     stock across stores, what needs ordering

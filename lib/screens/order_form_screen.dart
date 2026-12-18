@@ -41,6 +41,7 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
   );
   late List<OrderLine> _lines = [...?widget.order?.lines];
   late PaymentStatus _payment = widget.order?.payment ?? PaymentStatus.notPaid;
+  late DateTime? _dueDate = widget.order?.dueDate;
   late bool _amountEdited = widget.order?.amount != null;
   late InvoiceInfo? _invoice = widget.order?.invoice;
   (Uint8List, String)? _pendingFile;
@@ -85,9 +86,56 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
       // Only store an amount if it differs from the lines total.
       amount: typed == null || (typed - _linesTotal).abs() < 0.005 ? null : typed,
       payment: _payment,
+      dueDate: _dueDate,
       status: _status,
       invoice: _invoice,
     );
+  }
+
+  /// Payment due date (printed on the delivery note and invoice), with quick choices.
+  Widget _dueDateField(BuildContext context) {
+    final today = DateTime.now();
+    final base = DateTime(today.year, today.month, today.day);
+    Future<void> pick() async {
+      final picked = await showDatePicker(
+        context: context,
+        initialDate: _dueDate ?? base.add(const Duration(days: 30)),
+        firstDate: DateTime(base.year - 1),
+        lastDate: DateTime(base.year + 5),
+        helpText: 'Payment due date',
+      );
+      if (picked != null && mounted) setState(() => _dueDate = picked);
+    }
+
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: pick,
+        child: InputDecorator(
+          decoration: InputDecoration(
+            labelText: 'Payment due date',
+            helperText: 'Shown on the delivery note and invoice',
+            prefixIcon: const Icon(Icons.event_available_outlined),
+            suffixIcon: _dueDate == null
+                ? null
+                : IconButton(
+                    tooltip: 'No due date',
+                    icon: const Icon(Icons.clear),
+                    onPressed: () => setState(() => _dueDate = null),
+                  ),
+          ),
+          child: Text(_dueDate == null ? 'Not set – tap to choose' : formatDate(_dueDate)),
+        ),
+      ),
+      const SizedBox(height: 6),
+      Wrap(spacing: 8, runSpacing: 4, children: [
+        for (final (label, days) in const [('On delivery', 0), ('7 days', 7), ('15 days', 15), ('30 days', 30), ('60 days', 60), ('90 days', 90)])
+          ActionChip(
+            label: Text(label),
+            onPressed: () => setState(() => _dueDate = base.add(Duration(days: days))),
+          ),
+      ]),
+    ]);
   }
 
   // ---------------- Lines ----------------
@@ -756,6 +804,8 @@ class _OrderFormScreenState extends State<OrderFormScreen> {
                 selected: {_payment},
                 onSelectionChanged: (s) => setState(() => _payment = s.first),
               ),
+              const SizedBox(height: 12),
+              _dueDateField(context),
 
               // ---- Invoice ----
               const SectionTitle('Invoice'),

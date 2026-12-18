@@ -16,13 +16,13 @@ import 'orders.dart';
 //   * Delivery note  – wholesale price as the unit price, batch code and
 //                      expiry date; never shows which storage unit an item
 //                      came from (the app itself still shows it).
-//  Both have the Beauty Souq logo and name, and a barcode image per item.
+//  Both have the Beauty Souqa Trading logo and name, and a barcode image per item.
 // =====================================================================
 
 enum OrderDocType { purchaseOrder, deliveryNote, invoice }
 
 /// Company details printed at the top of every purchase order / delivery note.
-const companyLegalName = 'Beauty Souq Trading';
+const companyLegalName = 'Beauty Souqa Trading';
 const companyDetails = [
   'C.R. No: 208868',
   'Shop No: 06, Building No: 53, Street No: 185, Zone No: 55',
@@ -315,6 +315,9 @@ Future<Uint8List> buildOrderDocPdf(PurchaseOrder o, OrderDocType type, {DateTime
               style: pw.TextStyle(fontSize: 16, fontWeight: pw.FontWeight.bold, letterSpacing: 1)),
           pw.Text('No. ${o.number}', style: const pw.TextStyle(fontSize: 10)),
           pw.Text('Date: ${formatDate(when)}', style: const pw.TextStyle(fontSize: 10)),
+          if (type != OrderDocType.purchaseOrder && o.dueDate != null)
+            pw.Text('Payment due: ${formatDate(o.dueDate)}',
+                style: pw.TextStyle(fontSize: 10, fontWeight: pw.FontWeight.bold, color: plum)),
           pw.SizedBox(height: 3),
           // Scan this in the app (Orders → scan) to open the order and print it again.
           pw.BarcodeWidget(
@@ -376,6 +379,13 @@ Future<Uint8List> buildOrderDocPdf(PurchaseOrder o, OrderDocType type, {DateTime
                 pw.Expanded(child: pw.Text('Payment status', style: const pw.TextStyle(fontSize: 10))),
                 pw.Text(paymentStatusLabel(o.payment), style: const pw.TextStyle(fontSize: 10)),
               ]),
+              if (o.dueDate != null) ...[
+                pw.SizedBox(height: 4),
+                pw.Row(children: [
+                  pw.Expanded(child: pw.Text('Payment due', style: const pw.TextStyle(fontSize: 10))),
+                  pw.Text(formatDate(o.dueDate), style: const pw.TextStyle(fontSize: 10)),
+                ]),
+              ],
               pw.Divider(color: PdfColors.grey400, thickness: 0.5),
               pw.Row(children: [
                 pw.Expanded(
@@ -432,6 +442,7 @@ Future<Uint8List> buildOrderDocXlsx(PurchaseOrder o, OrderDocType type, {DateTim
     [],
     ['${orderDocTitle(type)} ${o.number}'],
     ['Date', formatDate(when)],
+    if (isDn && o.dueDate != null) ['Payment due', formatDate(o.dueDate)],
     ['Customer', o.customerName],
     if (o.customerRef.isNotEmpty) ['Customer ref', o.customerRef],
     [],

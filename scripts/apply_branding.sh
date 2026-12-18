@@ -1,9 +1,9 @@
 #!/bin/bash
-# Sets the phone app name to "Beauty Souq" and installs the Beauty Souq icon.
+# Sets the phone app name to "Beauty Souqa Trading" and installs the app icon.
 # Run once from the project folder:   ./scripts/apply_branding.sh
 set -e
 cd "$(dirname "$0")/.."
-NAME="Beauty Souq"
+NAME="Beauty Souqa Trading"
 
 echo "▶ Installing the icon generator…"
 flutter pub add dev:flutter_launcher_icons

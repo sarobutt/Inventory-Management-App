@@ -80,7 +80,10 @@ class Batches {
     final qty = (d['quantity'] as num?)?.toInt() ?? 0;
     final raw = d['batches'];
     if (raw is List) {
-      return normalize([for (final m in raw) Batch.fromMap(m)].whereType<Batch>().toList(), qty);
+      final list = normalize([for (final m in raw) Batch.fromMap(m)].whereType<Batch>().toList(), qty);
+      // An empty list next to a batch code / expiry means the code was typed in on an older
+      // version of the app (it only knew the single fields): use that batch for all stock.
+      if (list.isNotEmpty) return list;
     }
     final code = ((d['batchCode'] as String?) ?? '').trim();
     final e = d['expiryDate'];

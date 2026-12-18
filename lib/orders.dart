@@ -258,6 +258,9 @@ class PurchaseOrder {
   /// Invoice amount entered by the admin (null = use [linesTotal]).
   final double? amount;
   final PaymentStatus payment;
+
+  /// When the customer has to pay (shown on the delivery note and invoice); null = not set.
+  final DateTime? dueDate;
   final OrderStatus status;
   final InvoiceInfo? invoice;
   final String createdByName;
@@ -278,6 +281,7 @@ class PurchaseOrder {
     this.lines = const [],
     this.amount,
     this.payment = PaymentStatus.notPaid,
+    this.dueDate,
     this.status = OrderStatus.draft,
     this.invoice,
     this.createdByName = '',
@@ -310,6 +314,7 @@ class PurchaseOrder {
       ],
       amount: (d['amount'] as num?)?.toDouble(),
       payment: _enumFrom(PaymentStatus.values, d['payment'], PaymentStatus.notPaid),
+      dueDate: ts('dueDate')?.toLocal(),
       status: _enumFrom(OrderStatus.values, d['status'], OrderStatus.draft),
       invoice: InvoiceInfo.fromMap(d['invoice']),
       createdByName: str('createdByName'),
@@ -379,6 +384,9 @@ class Orders {
         'notes': o.notes,
         'amount': o.amount,
         'payment': o.payment.name,
+        'dueDate': o.dueDate == null
+            ? null
+            : Timestamp.fromDate(DateTime.utc(o.dueDate!.year, o.dueDate!.month, o.dueDate!.day, 12)),
         'updatedAt': FieldValue.serverTimestamp(),
       };
 

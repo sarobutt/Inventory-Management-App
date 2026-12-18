@@ -236,7 +236,7 @@ class _SetupAdminScreenState extends State<SetupAdminScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            const Text('This is the main Beauty Souq account with full access. You can add staff accounts afterwards.'),
+            const Text('This is the main Beauty Souqa Trading account with full access. You can add staff accounts afterwards.'),
             const SizedBox(height: 20),
             TextFormField(
               controller: _name,
